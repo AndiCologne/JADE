@@ -1,11 +1,13 @@
 // JADE – Just another DevicE. Info display for ideaspark NodeMCU ESP8266 with 0.96" OLED (SSD1306, SDA=GPIO12, SCL=GPIO14)
 // Pages: DSL line speed (FRITZ!Box UPnP), current weather, 3-day forecast, rain countdown (Open-Meteo),
-// DAX and NASDAQ Composite (Yahoo Finance). Web settings at http://jade.local (iOS Settings style).
-// WLAN setup via hotspot "JADE-Setup".
+// public transport departures (Transitous / MOTIS), DAX and NASDAQ Composite (Yahoo Finance).
+// Web settings at http://jade.local (iOS Settings style). WLAN setup via hotspot "JADE-Setup".
+// Firmware updates over WLAN with ArduinoOTA (password in secrets.h, see README).
 
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <ESP8266mDNS.h>
+#include <ArduinoOTA.h>
 #include <ESP8266HTTPClient.h>
 #include <WiFiClientSecureBearSSL.h>
 #include <WiFiManager.h>
@@ -15,29 +17,62 @@
 #include <time.h>
 #include "web.h"
 #include "types.h"
+#if __has_include("secrets.h")
+#include "secrets.h"  // not in git: #define OTA_PASSWORD "..."
+#endif
+#ifndef OTA_PASSWORD
+#define OTA_PASSWORD ""
+#endif
 
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, /*clock=*/14, /*data=*/12);
 ESP8266WebServer server(80);
-WiFiManager wm;
 
 const char *HOSTNAME = "jade";
+const char *FW_VERSION = "2.1";
 const char *TZ_BERLIN = "CET-1CEST,M3.5.0,M10.5.0/3";
-const unsigned long DSL_EVERY = 10UL * 60000, WX_EVERY = 10UL * 60000, QUOTE_EVERY = 2UL * 60000, RETRY = 60000;
+const unsigned long DSL_EVERY = 10UL * 60000, WX_EVERY = 10UL * 60000, QUOTE_EVERY = 2UL * 60000, DEP_EVERY = 60000, RETRY = 60000;
+const int MAX_STOPS = 3;
 
-enum { P_DSL, P_NOW, P_DAYS, P_RAIN, P_DAX, P_NDQ, P_COUNT };
-const char *const PAGE_KEY[P_COUNT] = {"dsl", "now", "days", "rain", "dax", "ndq"};
-const char *const PAGE_NAME[P_COUNT] = {"DSL-Leitung", "Wetter aktuell", "3-Tage-Vorhersage", "Regen", "DAX", "NASDAQ Composite"};
+enum { P_DSL, P_NOW, P_DAYS, P_RAIN, P_DEP, P_DAX, P_NDQ, P_COUNT };
+const char *const PAGE_KEY[P_COUNT] = {"dsl", "now", "days", "rain", "dep", "dax", "ndq"};
+const char *const PAGE_NAME[P_COUNT] = {"DSL-Leitung", "Wetter aktuell", "3-Tage-Vorhersage", "Regen", "Abfahrten", "DAX", "NASDAQ Composite"};
 const char *const WDAY[7] = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
 
 // ---------------- configuration ----------------
 struct Config {
-  bool pages[P_COUNT] = {true, true, true, true, true, true};
+  bool pages[P_COUNT] = {true, true, true, true, true, true, true};
   uint16_t pageSec = 5;
   uint8_t contrast = 200;
   String place = "Köln";
   float lat = 50.941, lon = 6.958;  // Köln, city centre (change in the web interface)
   String router = "";               // empty = default gateway (FRITZ!Box)
+  Stop stops[MAX_STOPS];
+  uint8_t nStops = 0;
+  bool night = true;                // dim the display at night
+  uint8_t nightFrom = 22, nightTo = 6, nightBr = 0;
+  bool nightOff = false;            // switch the display off instead of dimming
 } cfg;
+
+void stopsFromJson(JsonArrayConst a) {
+  cfg.nStops = 0;
+  for (JsonObjectConst o : a) {
+    if (cfg.nStops >= MAX_STOPS) break;
+    String id = o["id"] | "";
+    if (!id.length() || id.length() > 80) continue;
+    Stop &s = cfg.stops[cfg.nStops++];
+    s.id = id;
+    s.line = String(o["line"] | "").substring(0, 6);
+    s.name = String(o["name"] | "").substring(0, 32);
+    s.to = String(o["to"] | "").substring(0, 60);
+  }
+}
+
+void stopsToJson(JsonArray a) {
+  for (int i = 0; i < cfg.nStops; i++) {
+    JsonObject o = a.add<JsonObject>();
+    o["id"] = cfg.stops[i].id; o["line"] = cfg.stops[i].line; o["name"] = cfg.stops[i].name; o["to"] = cfg.stops[i].to;
+  }
+}
 
 void loadConfig() {
   File f = LittleFS.open("/config.json", "r");
@@ -59,6 +94,12 @@ void loadConfig() {
   cfg.lat = d["lat"] | cfg.lat;
   cfg.lon = d["lon"] | cfg.lon;
   cfg.router = d["router"] | cfg.router.c_str();
+  stopsFromJson(d["stops"]);
+  cfg.night = d["night"] | cfg.night;
+  cfg.nightFrom = (d["nightFrom"] | (int)cfg.nightFrom) % 24;
+  cfg.nightTo = (d["nightTo"] | (int)cfg.nightTo) % 24;
+  cfg.nightBr = d["nightBr"] | cfg.nightBr;
+  cfg.nightOff = d["nightOff"] | cfg.nightOff;
 }
 
 void saveConfig() {
@@ -66,8 +107,20 @@ void saveConfig() {
   for (int i = 0; i < P_COUNT; i++) d["pages"][PAGE_KEY[i]] = cfg.pages[i];
   d["pageSec"] = cfg.pageSec; d["contrast"] = cfg.contrast;
   d["place"] = cfg.place; d["lat"] = cfg.lat; d["lon"] = cfg.lon; d["router"] = cfg.router;
+  stopsToJson(d["stops"].to<JsonArray>());
+  d["night"] = cfg.night; d["nightFrom"] = cfg.nightFrom; d["nightTo"] = cfg.nightTo;
+  d["nightBr"] = cfg.nightBr; d["nightOff"] = cfg.nightOff;
   File f = LittleFS.open("/config.json", "w");
   if (f) { serializeJson(d, f); f.close(); }
+}
+
+// HTTPS client with small buffers: both servers (Yahoo, Transitous) support TLS max fragment length,
+// so 1 KB instead of the default 16 KB receive buffer. That keeps ~15 KB heap free during a request.
+BearSSL::WiFiClientSecure *tlsClient() {
+  BearSSL::WiFiClientSecure *c = new BearSSL::WiFiClientSecure;
+  c->setInsecure();  // public, read-only data; no certificate store on the ESP
+  c->setBufferSizes(1024, 1024);
+  return c;
 }
 
 // ---------------- data ----------------
@@ -82,7 +135,9 @@ struct {
 
 Quote quotes[2] = {{"DAX", "%5EGDAXI", false, 0, "", 0, 0, 0, {}}, {"NASDAQ Comp.", "%5EIXIC", false, 0, "", 0, 0, 0, {}}};
 
-unsigned long nextDsl = 0, nextWx = 0, nextQuote[2] = {0, 0};
+Departures deps[MAX_STOPS];
+
+unsigned long nextDsl = 0, nextWx = 0, nextQuote[2] = {0, 0}, nextDep[MAX_STOPS] = {0, 0, 0};
 
 long xmlLong(const String &s, const char *tag) {
   String open = String("<") + tag + ">";
@@ -155,8 +210,7 @@ bool fetchWeather() {
 }
 
 bool fetchQuote(Quote &q) {
-  std::unique_ptr<BearSSL::WiFiClientSecure> c(new BearSSL::WiFiClientSecure);
-  c->setInsecure();  // public, read-only quote; no certificate store on the ESP
+  std::unique_ptr<BearSSL::WiFiClientSecure> c(tlsClient());
   HTTPClient h;
   h.useHTTP10(true);
   h.setTimeout(10000);
@@ -183,6 +237,77 @@ bool fetchQuote(Quote &q) {
   for (int i = start; i < n; i++) q.pts[q.n++] = tmp[i];
   q.price = p; q.prev = prev; q.has = true; q.okMs = millis(); q.err = "";
   return true;
+}
+
+// "2026-11-29T16:09:00Z" -> Unix time
+time_t parseIsoUtc(const char *s) {
+  int Y, M, D, h, m, sec = 0;
+  if (!s || sscanf(s, "%d-%d-%dT%d:%d:%d", &Y, &M, &D, &h, &m, &sec) < 5) return 0;
+  Y -= M <= 2;  // days from civil (H. Hinnant)
+  long era = (Y >= 0 ? Y : Y - 399) / 400;
+  long yoe = Y - era * 400, doy = (153 * (M + (M > 2 ? -3 : 9)) + 2) / 5 + D - 1;
+  long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return (time_t)(era * 146097 + doe - 719468) * 86400 + h * 3600 + m * 60 + sec;
+}
+
+String urlEncode(const String &s) {
+  String o;
+  for (char ch : s) {
+    if (isalnum((unsigned char)ch) || strchr("-_.~:", ch)) o += ch;
+    else { char b[4]; snprintf(b, sizeof b, "%%%02X", (uint8_t)ch); o += b; }
+  }
+  return o;
+}
+
+// Live departures from Transitous (MOTIS, open data incl. real time). The stop id is a single platform,
+// which fixes the direction; the line filter drops other lines that use the same platform.
+bool fetchDepartures(int i) {
+  Departures &D = deps[i];
+  const Stop &s = cfg.stops[i];
+  std::unique_ptr<BearSSL::WiFiClientSecure> c(tlsClient());
+  HTTPClient h;
+  h.useHTTP10(true);
+  h.setTimeout(10000);
+  h.setUserAgent("JADE/2 (+https://github.com/AndiCologne/JADE)");
+  String url = "https://api.transitous.org/api/v1/stoptimes?stopId=" + urlEncode(s.id) + "&n=10&radius=0&exactRadius=true";
+  if (!h.begin(*c, url)) { D.err = "Adresse ungültig"; return false; }
+  int code = h.GET();
+  if (code != 200) { D.err = "HTTP " + String(code); h.end(); return false; }
+  JsonDocument f;
+  f["stopTimes"][0]["place"]["departure"] = true;
+  f["stopTimes"][0]["routeShortName"] = true;
+  f["stopTimes"][0]["cancelled"] = true;
+  f["stopTimes"][0]["tripCancelled"] = true;
+  JsonDocument d;
+  DeserializationError e = deserializeJson(d, h.getStream(), DeserializationOption::Filter(f));
+  h.end();
+  if (e || !d["stopTimes"].is<JsonArray>()) { D.err = "Antwort unlesbar"; return false; }
+  D.n = 0;
+  for (JsonObject st : d["stopTimes"].as<JsonArray>()) {
+    if (st["cancelled"] | false || st["tripCancelled"] | false) continue;
+    if (s.line.length() && !s.line.equalsIgnoreCase(st["routeShortName"] | "")) continue;
+    time_t t = parseIsoUtc(st["place"]["departure"] | "");
+    if (!t) continue;
+    int k = D.n < 4 ? D.n++ : 4;  // keep the 4 earliest, sorted
+    while (k > 0 && D.t[k - 1] > t) { if (k < 4) D.t[k] = D.t[k - 1]; k--; }
+    if (k < 4) D.t[k] = t;
+  }
+  D.has = true; D.okMs = millis(); D.err = "";
+  return true;
+}
+
+// clock times of the next two departures of stop i, e.g. "17:12  17:27"; "–" if none known
+String depText(int i, const char *sep = "  ") {
+  if (!deps[i].has || !clockValid()) return "–";
+  time_t now = time(nullptr);
+  String s;
+  int n = 0;
+  for (int k = 0; k < deps[i].n && n < 2; k++) {
+    if (deps[i].t[k] < now - 30) continue;  // already gone
+    if (n++) s += sep;
+    s += hhmm(deps[i].t[k]);
+  }
+  return n ? s : String("–");
 }
 
 // ---------------- formatting ----------------
@@ -427,6 +552,51 @@ void pageRain() {
   weatherIcon(97, 20, 1.8f, st == 1 ? 61 : 2, true);
 }
 
+void pageDep() {
+  header("Abfahrten");
+  if (cfg.nStops == 0) {
+    oled.setFont(u8g2_font_helvB10_tf);
+    textCenter("Keine Haltestelle", 64, 36);
+    oled.setFont(u8g2_font_helvR08_tf);
+    textCenter("in jade.local einrichten", 64, 52);
+    return;
+  }
+  bool any = false;
+  for (int i = 0; i < cfg.nStops; i++) any |= deps[i].has;
+  if (!any) return noData(deps[0].err);
+  int gap = cfg.nStops <= 2 ? 24 : 18, top = cfg.nStops <= 2 ? 32 : 26;
+  for (int i = 0; i < cfg.nStops; i++) {
+    int base = top + i * gap;
+    const Stop &s = cfg.stops[i];
+    // line badge, inverted like the line pictograms at the stop
+    oled.setFont(u8g2_font_helvB08_tf);
+    String ln = s.line.length() ? s.line : String("?");
+    int bw = max(17, (int)oled.getUTF8Width(ln.c_str()) + 6);
+    oled.drawRBox(0, base - 10, bw, 12, 2);
+    oled.setDrawColor(0);
+    textCenter(ln, bw / 2, base);
+    oled.setDrawColor(1);
+    // next two departure times, right aligned
+    String t = deps[i].has ? depText(i) : String("?");
+    int tw = oled.getUTF8Width(t.c_str());
+    oled.drawUTF8(128 - tw, base, t.c_str());
+    // stop name, abbreviated with a period if it does not fit (the font has no ellipsis)
+    oled.setFont(u8g2_font_helvR08_tf);
+    String nm = s.name;
+    int room = 128 - tw - 5 - (bw + 4);
+    if (oled.getUTF8Width(nm.c_str()) > room) {
+      while (nm.length() > 1 && oled.getUTF8Width((nm + ".").c_str()) > room) {
+        int cut = nm.length() - 1;
+        while (cut > 0 && (nm[cut] & 0xC0) == 0x80) cut--;  // keep UTF-8 sequences whole
+        nm = nm.substring(0, cut);
+        nm.trim();
+      }
+      if (!nm.endsWith(".")) nm += ".";
+    }
+    oled.drawUTF8(bw + 4, base, nm.c_str());
+  }
+}
+
 void sparkline(const Quote &q, int x0, int y0, int w, int h) {
   if (q.n < 2) return;
   float lo = q.prev, hi = q.prev;
@@ -469,6 +639,7 @@ void drawPage(int i) {
     case P_NOW: pageNow(); break;
     case P_DAYS: pageDays(); break;
     case P_RAIN: pageRain(); break;
+    case P_DEP: pageDep(); break;
     case P_DAX: pageQuote(quotes[0]); break;
     case P_NDQ: pageQuote(quotes[1]); break;
   }
@@ -503,6 +674,30 @@ void slideTo(int page) {
   }
 }
 
+// ---------------- night mode ----------------
+bool isNight() {
+  if (!cfg.night || !clockValid() || cfg.nightFrom == cfg.nightTo) return false;
+  time_t t = time(nullptr);
+  int h = localtime(&t)->tm_hour;
+  return cfg.nightFrom > cfg.nightTo ? (h >= cfg.nightFrom || h < cfg.nightTo) : (h >= cfg.nightFrom && h < cfg.nightTo);
+}
+
+// The SSD1306 contrast register alone dims only a little; for low levels the pre-charge period and
+// VCOMH deselect level are lowered too, which makes the panel much darker.
+void applyBrightness(bool force) {
+  static int last = -1;
+  bool night = isNight();
+  int want = night ? (cfg.nightOff ? -2 : cfg.nightBr) : cfg.contrast;
+  if (!force && want == last) return;
+  last = want;
+  if (want == -2) { oled.setPowerSave(1); return; }
+  oled.setPowerSave(0);
+  bool deep = want < 32;
+  oled.sendF("ca", 0xD9, deep ? 0x11 : 0xF1);  // pre-charge period (u8g2 default 0xF1)
+  oled.sendF("ca", 0xDB, deep ? 0x00 : 0x40);  // VCOMH deselect level (u8g2 default 0x40)
+  oled.setContrast(deep ? want * 8 : want);
+}
+
 // ---------------- web interface ----------------
 String ago(unsigned long okMs) {
   unsigned long m = (millis() - okMs) / 60000;
@@ -515,6 +710,14 @@ void pageSummary(int i, String &value, String &status, bool &error) {
   bool has; unsigned long okMs; String err;
   if (i == P_DSL) { has = dsl.has; okMs = dsl.okMs; err = dsl.err; }
   else if (i <= P_RAIN) { has = wx.has; okMs = wx.okMs; err = wx.err; }
+  else if (i == P_DEP) {
+    if (cfg.nStops == 0) { status = "Keine Haltestelle eingerichtet"; error = false; value = ""; return; }
+    has = false; okMs = millis();
+    for (int k = 0; k < cfg.nStops; k++) {
+      if (deps[k].has) { has = true; if ((long)(deps[k].okMs - okMs) < 0) okMs = deps[k].okMs; }
+      if (!err.length() && deps[k].err.length()) err = deps[k].err;
+    }
+  }
   else { const Quote &q = quotes[i - P_DAX]; has = q.has; okMs = q.okMs; err = q.err; }
   error = err.length() > 0;
   status = error ? "Fehler: " + err + (has ? ", letzter Wert " + ago(okMs) : String("")) : has ? ago(okMs) : String("Wird geladen …");
@@ -537,6 +740,12 @@ void pageSummary(int i, String &value, String &status, bool &error) {
       else if (st == 2) value = at ? "Regnet noch " + duration(at - time(nullptr)) + " Std." : String("Es regnet, kein Ende in Sicht");
       break;
     }
+    case P_DEP:
+      for (int k = 0; k < cfg.nStops; k++) {
+        if (k) value += "  ·  ";
+        value += (cfg.stops[k].line.length() ? cfg.stops[k].line : cfg.stops[k].name) + ": " + (deps[k].has ? depText(k, ", ") : String("?"));
+      }
+      break;
     default: {
       const Quote &q = quotes[i - P_DAX];
       value = fmtNum(q.price, 2, true) + "  " + pctText(pct(q));
@@ -556,7 +765,10 @@ void sendState() {
   JsonObject c = d["cfg"].to<JsonObject>();
   c["sec"] = cfg.pageSec; c["br"] = cfg.contrast; c["place"] = cfg.place;
   c["lat"] = String(cfg.lat, 4); c["lon"] = String(cfg.lon, 4); c["router"] = cfg.router;
+  stopsToJson(c["stops"].to<JsonArray>());
+  c["nt"] = cfg.night; c["nf"] = cfg.nightFrom; c["ne"] = cfg.nightTo; c["nb"] = cfg.nightBr; c["noff"] = cfg.nightOff;
   JsonObject s = d["sys"].to<JsonObject>();
+  s["ver"] = FW_VERSION; s["ota"] = strlen(OTA_PASSWORD) > 0; s["night"] = isNight();
   s["ip"] = WiFi.localIP().toString(); s["gw"] = WiFi.gatewayIP().toString(); s["rssi"] = WiFi.RSSI();
   s["heap"] = ESP.getFreeHeap(); s["up"] = millis() / 1000; s["ssid"] = WiFi.SSID();
   String out;
@@ -573,7 +785,20 @@ void handleConfig() {
     if (server.hasArg(k)) cfg.pages[i] = server.arg(k) == "1";
   }
   if (server.hasArg("sec")) cfg.pageSec = constrain(server.arg("sec").toInt(), 2, 60);
-  if (server.hasArg("br")) { cfg.contrast = constrain(server.arg("br").toInt(), 0, 255); oled.setContrast(cfg.contrast); }
+  if (server.hasArg("br")) cfg.contrast = constrain(server.arg("br").toInt(), 0, 255);
+  if (server.hasArg("nt")) cfg.night = server.arg("nt") == "1";
+  if (server.hasArg("nf")) cfg.nightFrom = constrain(server.arg("nf").toInt(), 0, 23);
+  if (server.hasArg("ne")) cfg.nightTo = constrain(server.arg("ne").toInt(), 0, 23);
+  if (server.hasArg("nb")) cfg.nightBr = constrain(server.arg("nb").toInt(), 0, 255);
+  if (server.hasArg("noff")) cfg.nightOff = server.arg("noff") == "1";
+  bool stopsChanged = false;
+  if (server.hasArg("stops")) {
+    JsonDocument s;
+    if (!deserializeJson(s, server.arg("stops")) && s.is<JsonArray>()) {
+      stopsFromJson(s.as<JsonArrayConst>());
+      stopsChanged = true;
+    }
+  }
   if (server.hasArg("place")) { String p = server.arg("place"); p.trim(); if (p.length()) cfg.place = p.substring(0, 20); }
   if (server.hasArg("lat") || server.hasArg("lon")) {
     String la = server.hasArg("lat") ? server.arg("lat") : String(cfg.lat, 4), lo = server.hasArg("lon") ? server.arg("lon") : String(cfg.lon, 4);
@@ -585,6 +810,9 @@ void handleConfig() {
   saveConfig();
   if (cfg.lat != oldLat || cfg.lon != oldLon) { wx.has = false; nextWx = millis(); }
   if (cfg.router != oldRouter) { dsl.has = false; nextDsl = millis(); }
+  if (stopsChanged)
+    for (int k = 0; k < MAX_STOPS; k++) { deps[k] = Departures(); nextDep[k] = millis(); }
+  applyBrightness(true);
   sendState();
 }
 
@@ -598,8 +826,47 @@ void handleScreen() {  // raw 128x64 frame buffer for the live preview
 void handleWifiReset() {
   server.send(200, "text/plain", "ok");
   delay(500);
+  WiFiManager wm;
   wm.resetSettings();
   ESP.restart();
+}
+
+// ---------------- firmware update over WLAN ----------------
+void otaScreen(const char *title, const String &line, int pct) {
+  oled.clearBuffer();
+  oled.setFont(u8g2_font_helvB10_tf);
+  oled.drawUTF8(0, 14, title);
+  oled.setFont(u8g2_font_helvR08_tf);
+  oled.drawUTF8(0, 34, line.c_str());
+  if (pct >= 0) {
+    oled.drawRFrame(0, 46, 128, 10, 3);
+    if (pct > 0) oled.drawRBox(2, 48, max(4, pct * 124 / 100), 6, 2);
+  }
+  oled.sendBuffer();
+}
+
+void setupOta() {
+  ArduinoOTA.setHostname(HOSTNAME);
+  if (strlen(OTA_PASSWORD)) ArduinoOTA.setPassword(OTA_PASSWORD);
+  ArduinoOTA.onStart([] {
+    oled.setPowerSave(0);
+    oled.setContrast(cfg.contrast);
+    otaScreen("Update", "Neue Firmware wird geladen", 0);
+  });
+  ArduinoOTA.onProgress([](unsigned int done, unsigned int total) {
+    static int lastPct = -1;
+    int p = total ? done * 100 / total : 0;
+    if (p != lastPct) { lastPct = p; otaScreen("Update", String(p) + " %", p); }
+  });
+  ArduinoOTA.onEnd([] { otaScreen("Update fertig", "JADE startet neu …", 100); });
+  ArduinoOTA.onError([](ota_error_t e) {
+    const char *why = e == OTA_AUTH_ERROR ? "Falsches Passwort" : e == OTA_BEGIN_ERROR ? "Kein Platz" :
+                      e == OTA_CONNECT_ERROR ? "Verbindung" : e == OTA_RECEIVE_ERROR ? "Empfang" : "Abschluss";
+    otaScreen("Update fehlgeschlagen", why, -1);
+    delay(3000);
+    applyBrightness(true);
+  });
+  ArduinoOTA.begin();
 }
 
 // ---------------- main ----------------
@@ -609,10 +876,11 @@ void setup() {
   oled.begin();
   LittleFS.begin();
   loadConfig();
-  oled.setContrast(cfg.contrast);
+  applyBrightness(true);
   message("JADE", "Verbinde mit WLAN …");
 
   WiFi.hostname(HOSTNAME);
+  WiFiManager wm;  // local: frees its memory once connected
   wm.setHostname(HOSTNAME);
   wm.setConnectTimeout(20);
   wm.setAPCallback([](WiFiManager *) {
@@ -622,7 +890,7 @@ void setup() {
   if (!wm.autoConnect("JADE-Setup")) ESP.restart();
 
   configTime(TZ_BERLIN, "de.pool.ntp.org", "pool.ntp.org");
-  MDNS.begin(HOSTNAME);
+  setupOta();  // also starts mDNS as jade.local
   MDNS.addService("http", "tcp", 80);
   server.on("/", HTTP_GET, [] { server.send_P(200, "text/html; charset=utf-8", INDEX_HTML); });
   server.on("/api/state", HTTP_GET, sendState);
@@ -645,26 +913,32 @@ void fetchOne() {
   if (WiFi.status() != WL_CONNECTED) return;
   if (cfg.pages[P_DSL] && due(nextDsl)) { nextDsl = millis() + (fetchDsl() ? DSL_EVERY : RETRY); return; }
   if (needWeather() && due(nextWx)) { nextWx = millis() + (fetchWeather() ? WX_EVERY : RETRY); return; }
+  if (cfg.pages[P_DEP])
+    for (int i = 0; i < cfg.nStops; i++)
+      if (due(nextDep[i])) { nextDep[i] = millis() + (fetchDepartures(i) ? DEP_EVERY : RETRY); return; }
   for (int i = 0; i < 2; i++)
     if (cfg.pages[P_DAX + i] && due(nextQuote[i])) { nextQuote[i] = millis() + (fetchQuote(quotes[i]) ? QUOTE_EVERY : RETRY); return; }
 }
 
+bool pageOn(int p) { return cfg.pages[p] && (p != P_DEP || cfg.nStops > 0); }
+
 int nextPage(int cur) {
   for (int k = 1; k <= P_COUNT; k++) {
     int p = (cur + k + P_COUNT) % P_COUNT;
-    if (cfg.pages[p]) return p;
+    if (pageOn(p)) return p;
   }
   return P_DSL;  // nothing enabled: show DSL
 }
 
 void loop() {
+  ArduinoOTA.handle();
   server.handleClient();
   MDNS.update();
 
   static int cur = -1;
   static unsigned long shownAt = 0, lastDraw = 0;
 
-  if (cur < 0 || millis() - shownAt >= cfg.pageSec * 1000UL || !cfg.pages[cur]) {
+  if (cur < 0 || millis() - shownAt >= cfg.pageSec * 1000UL || !pageOn(cur)) {
     int nx = nextPage(cur < 0 ? P_COUNT - 1 : cur);
     if (cur < 0 || nx == cur) { oled.clearBuffer(); drawPage(nx); oled.sendBuffer(); }
     else slideTo(nx);
@@ -675,7 +949,8 @@ void loop() {
 
   if (millis() - shownAt > 300) fetchOne();  // network only while the page is still
 
-  if (millis() - lastDraw >= 1000) {  // clock and rain countdown
+  if (millis() - lastDraw >= 1000) {  // clock, countdowns, night mode
+    applyBrightness(false);
     oled.clearBuffer();
     drawPage(cur);
     oled.sendBuffer();

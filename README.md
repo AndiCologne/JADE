@@ -1,6 +1,6 @@
 # JADE – Just another DevicE
 
-JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zoll-OLED. Es zeigt im Wechsel deine DSL-Geschwindigkeit, das Wetter, eine Regenwarnung sowie die Kurse von DAX und NASDAQ an. Eingestellt wird alles über eine Weboberfläche im Stil der iOS-Einstellungen, direkt vom iPhone oder Mac aus.
+JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zoll-OLED. Es zeigt im Wechsel deine DSL-Geschwindigkeit, das Wetter, eine Regenwarnung, die nächsten Abfahrten von Bus und Bahn sowie die Kurse von DAX und NASDAQ an. Eingestellt wird alles über eine Weboberfläche im Stil der iOS-Einstellungen, direkt vom iPhone oder Mac aus.
 
 ![JADE in Aktion](docs/bilder/jade-animation.gif)
 
@@ -14,10 +14,13 @@ JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zo
 | **Wetter aktuell** | Temperatur, Wettersymbol, Beschreibung, Tageshöchst- und Tiefstwert | [Open-Meteo](https://open-meteo.com) |
 | **3-Tage-Vorhersage** | Heute und die nächsten zwei Tage mit Symbol, Höchst- und Tiefstwert, Regenwahrscheinlichkeit | Open-Meteo |
 | **Regen** | „Regen erwartet in 5:11 Std.“ oder, wenn es schon regnet, wann er aufhört | Open-Meteo, 15-Minuten-Raster für 24 Stunden |
+| **Abfahrten** | Bis zu drei Linien an deinen Haltestellen, jeweils in einer Richtung: nächste und übernächste Abfahrt als Uhrzeit, mit Verspätung, ausgefallene Fahrten werden ausgelassen | [Transitous](https://transitous.org) (offene Fahrplandaten mit Echtzeit) |
 | **DAX** | Kurs, Veränderung zum Vortag in Prozent, Tagesverlauf als Mini-Chart | Yahoo Finance |
 | **NASDAQ Composite** | wie DAX | Yahoo Finance |
 
 Die Seiten wechseln automatisch mit einer weichen Schiebe-Animation. Jede Seite lässt sich einzeln ein- und ausschalten.
+
+**Nachtmodus:** Von 22 bis 6 Uhr wird das Display stark gedimmt, auf Wunsch auch ganz ausgeschaltet. Zeitraum und Nachthelligkeit sind einstellbar.
 
 ## Weboberfläche
 
@@ -29,6 +32,8 @@ Erreichbar unter **http://jade.local** (oder über die IP-Adresse, die das Displ
 - **Seiten** ein- und ausschalten
 - **Anzeigedauer** pro Seite: 2 bis 60 Sekunden
 - **Helligkeit** des Displays
+- **Nachtmodus**: Zeitraum, Nachthelligkeit oder ganz aus
+- **Abfahrten**: Haltestelle suchen, dann Linie und Richtung antippen
 - **Wetter-Standort** als Name und Koordinaten
 - **FRITZ!Box-Adresse**, falls sie nicht das Standard-Gateway ist
 - WLAN-Status, Laufzeit, freier Speicher
@@ -71,7 +76,18 @@ arduino-cli lib install U8g2 WiFiManager ArduinoJson
 
 Getestete Versionen: ESP8266-Core 3.1.2, U8g2 2.36, WiFiManager 2.0.17, ArduinoJson 7.4.
 
-**3. Kompilieren und hochladen**
+**3. Passwort für Updates per WLAN festlegen**
+
+Lege die Datei `JADE/secrets.h` an. Sie ist in `.gitignore` eingetragen und landet nie im Repository.
+
+```c
+#pragma once
+#define OTA_PASSWORD "ein-langes-zufälliges-passwort"
+```
+
+Ohne diese Datei funktioniert JADE auch, nimmt Updates per WLAN dann aber ohne Passwort an.
+
+**4. Kompilieren und das erste Mal per USB hochladen**
 
 ```bash
 git clone https://github.com/AndiCologne/JADE.git
@@ -80,6 +96,16 @@ arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 --upload -p /dev/ttyUSB0 JA
 ```
 
 Der Port heißt unter Linux meist `/dev/ttyUSB0`, auf dem Mac `/dev/cu.usbserial-…`. Mit `arduino-cli board list` findest du ihn.
+
+**5. Alle weiteren Updates per WLAN**
+
+```bash
+arduino-cli compile --fqbn esp8266:esp8266:nodemcuv2 --output-dir build JADE
+python3 ~/.arduino15/packages/esp8266/hardware/esp8266/3.1.2/tools/espota.py \
+  -i jade.local -a "DEIN-OTA-PASSWORT" -f build/JADE.ino.bin
+```
+
+Auf dem Mac liegt `espota.py` unter `~/Library/Arduino15/packages/esp8266/…`. In der Arduino IDE erscheint JADE als Netzwerk-Port „jade“. Während des Updates zeigt das Display einen Fortschrittsbalken und startet danach neu. Einstellungen bleiben erhalten.
 
 ## Erste Einrichtung
 
@@ -92,6 +118,8 @@ Das WLAN-Passwort wird nur auf dem Board gespeichert, nicht im Code.
 
 **FRITZ!Box:** Für die DSL-Seite muss unter *Heimnetz → Netzwerk → Netzwerkeinstellungen* die Option **„Statusinformationen über UPnP übertragen“** aktiv sein. Bei den meisten FRITZ!Boxen ist sie das bereits.
 
+**Abfahrten:** In der Weboberfläche unter *Abfahrten* auf „Linie hinzufügen“ tippen, die Haltestelle suchen und dann Linie und Richtung wählen. Die Richtung ergibt sich aus dem Bahnsteig. Den angezeigten Namen kannst du antippen und kürzen, damit er aufs Display passt. Die Suche fragt Transitous direkt aus deinem Browser ab und bevorzugt Haltestellen nahe dem Wetter-Standort.
+
 **Wetter-Standort:** Voreingestellt ist die Kölner Innenstadt. Trage in der Weboberfläche die Koordinaten deines Orts ein. Apple Karten zeigt sie an, wenn du einen Ort antippst und nach unten scrollst.
 
 ## Wie oft JADE Daten abruft
@@ -100,6 +128,7 @@ Das WLAN-Passwort wird nur auf dem Board gespeichert, nicht im Code.
 |---|---|---|
 | DSL-Leitung | alle 10 Minuten | neuer Versuch nach 1 Minute, letzter Wert bleibt stehen |
 | Wetter, Vorhersage, Regen | alle 10 Minuten (ein gemeinsamer Abruf) | wie oben |
+| Abfahrten | jede Haltestelle jede Minute | wie oben |
 | DAX, NASDAQ | alle 2 Minuten | wie oben |
 
 Abgerufen wird nur, wenn die zugehörige Seite eingeschaltet ist, und nur, während das Display gerade stillsteht. So bleiben die Animationen flüssig.
@@ -111,7 +140,8 @@ JADE/
 ├── JADE/
 │   ├── JADE.ino     Firmware: Datenabruf, Display-Seiten, Animation, Webserver
 │   ├── web.h        Weboberfläche (HTML, CSS, JavaScript in einer Datei)
-│   └── types.h      Datenstruktur für Börsenkurse
+│   ├── types.h      Datenstrukturen (Börsenkurse, Haltestellen)
+│   └── secrets.h    OTA-Passwort, nur lokal (nicht im Repository)
 ├── docs/bilder/     Bilder für diese Anleitung
 ├── LICENSE
 └── README.md
@@ -121,7 +151,9 @@ JADE/
 
 - **Flüssige Animation:** Beide Seiten werden je einmal in den Bildspeicher gezeichnet. Für die Animation werden nur noch Spalten verschoben (12 Bilder, Ease-out), das kostet kaum Rechenzeit. Der I²C-Bus läuft mit 400 kHz.
 - **Schriften:** Helvetica aus der U8g2-Bibliothek, angelehnt an die iOS-Widgets. Die Wettersymbole sind im Stil der SF Symbols gezeichnet.
-- **Speicher:** Etwa 31 KB RAM bleiben im Betrieb frei. Die Kursabfrage über HTTPS braucht davon am meisten.
+- **Speicher:** Etwa 29 KB RAM bleiben im Betrieb frei. HTTPS-Abrufe nutzen 1-KB-Puffer statt der üblichen 16 KB (TLS Max Fragment Length, das Yahoo und Transitous unterstützen). Mit den großen Puffern lief der Speicher voll, sobald gleichzeitig mDNS-Pakete ankamen.
+- **Nachtdimmung:** Der Kontrast-Wert allein dimmt ein SSD1306 nur wenig. Für niedrige Stufen senkt JADE zusätzlich Pre-Charge und VCOMH, dadurch wird das Panel deutlich dunkler.
+- **Updates per WLAN:** ArduinoOTA, abgesichert mit dem Passwort aus `secrets.h`.
 
 ### Schnittstellen
 
@@ -133,7 +165,7 @@ JADE/
 | `/screen` | GET | Aktueller Bildschirminhalt als 1024 Byte (SSD1306-Bildspeicher) |
 | `/wifi` | POST | WLAN-Zugang löschen und neu starten |
 
-Felder für `/api/config`: `p_dsl`, `p_now`, `p_days`, `p_rain`, `p_dax`, `p_ndq` (jeweils `1` oder `0`), `sec` (2–60), `br` (0–255), `place`, `lat`, `lon`, `router`.
+Felder für `/api/config`: `p_dsl`, `p_now`, `p_days`, `p_rain`, `p_dep`, `p_dax`, `p_ndq` (jeweils `1` oder `0`), `sec` (2–60), `br` (0–255), `place`, `lat`, `lon`, `router`, `nt` (Nachtmodus `1`/`0`), `nf` und `ne` (Beginn und Ende, volle Stunde 0–23), `nb` (Nachthelligkeit 0–255), `noff` (nachts aus `1`/`0`), `stops` (JSON-Liste mit bis zu drei Einträgen `{"id": Bahnsteig-ID bei Transitous, "line": "18", "name": "Anzeigename", "to": "Richtung"}`).
 
 Beispiel: NASDAQ ausschalten und 8 Sekunden pro Seite einstellen:
 
@@ -146,6 +178,7 @@ curl -d 'p_ndq=0&sec=8' http://jade.local/api/config
 - **Kein Passwort für die Weboberfläche.** Jeder in deinem Heimnetz kann die Einstellungen ändern. Für ein Infodisplay ist das üblich. Aus dem Internet ist JADE nicht erreichbar.
 - **Börsenkurse:** Die Yahoo-Finance-Schnittstelle ist nicht offiziell dokumentiert. Sie läuft zuverlässig, kann sich aber ändern. Die Kurse sind etwa 15 Minuten verzögert. Am Wochenende zeigt JADE den Schlusskurs vom Freitag.
 - **HTTPS ohne Zertifikatsprüfung:** Für die Kursabfrage prüft der ESP8266 das Zertifikat nicht, weil er keinen Zertifikatsspeicher hat. Es werden nur öffentliche Kurse gelesen, keine Daten gesendet.
+- **Abfahrten:** Transitous ist ein gemeinschaftlich betriebener, offener Dienst. Die Echtzeitdaten kommen aus DELFI, dem bundesweiten Fahrplan-Datenpool. Sie decken ganz Deutschland ab, nicht nur Köln.
 - **Uhrzeit:** kommt per NTP aus dem Internet, mit automatischer Sommerzeit.
 
 ## Fehlerbehebung
@@ -156,7 +189,8 @@ curl -d 'p_ndq=0&sec=8' http://jade.local/api/config
 | DSL-Seite meldet einen Fehler | UPnP-Statusinformationen in der FRITZ!Box aktivieren, oder die FRITZ!Box-Adresse in der Weboberfläche eintragen. |
 | `jade.local` geht nicht | Die IP-Adresse verwenden. Manche Android-Geräte und Windows-Rechner kennen `.local`-Adressen nicht. |
 | Anderes WLAN | In der Weboberfläche „WLAN neu einrichten“ antippen und dann wie bei der ersten Einrichtung vorgehen. |
-| Display bleibt dunkel | Helligkeit prüfen. Bei anderen Boards stimmen eventuell die Pins nicht (siehe Hardware). |
+| Update per WLAN: „No Answer“ | JADE war gerade beim Neustart oder hing an einem Abruf. Ein paar Sekunden warten und nochmal versuchen. Bei „Authentication Failed“ stimmt das Passwort nicht. |
+| Display bleibt dunkel | Nachtmodus und Helligkeit prüfen. Bei anderen Boards stimmen eventuell die Pins nicht (siehe Hardware). |
 
 ## Lizenz
 

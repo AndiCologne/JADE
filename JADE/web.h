@@ -66,6 +66,16 @@ input[type=range]::-webkit-slider-thumb{-webkit-appearance:none;width:28px;heigh
 box-shadow:0 .5px 4px rgba(0,0,0,.12),0 6px 13px rgba(0,0,0,.12);cursor:pointer}
 input[type=range]::-moz-range-thumb{width:28px;height:28px;border:0;border-radius:50%;background:#fff;box-shadow:0 .5px 4px rgba(0,0,0,.12),0 6px 13px rgba(0,0,0,.12)}
 .btn{justify-content:center;color:var(--red);cursor:pointer}
+.link{color:var(--blue);cursor:pointer}
+.link:active,.pick:active{background:var(--fill2)}
+.pick{cursor:pointer}
+.badge{flex:none;min-width:30px;height:22px;padding:0 6px;border-radius:5px;background:var(--label);color:var(--cell);
+font-size:14px;font-weight:600;line-height:22px;text-align:center}
+.del{flex:none;width:22px;height:22px;border:0;border-radius:50%;background:var(--red);color:#fff;font-size:20px;line-height:20px;padding:0;cursor:pointer}
+select.f{-webkit-appearance:none;appearance:none;border:0;background:none;color:var(--sec);font:inherit;letter-spacing:inherit;
+outline:none;padding:0;text-align:right;text-align-last:right;flex:none;width:auto;cursor:pointer}
+select.f option{color:initial}
+.hide{display:none}
 .btn:active{background:var(--fill2)}
 :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 #toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;
@@ -107,6 +117,28 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
   </div>
 </div>
 
+<h2>Nachtmodus</h2>
+<div class="group">
+  <label class="row"><span class="t">Nachts dimmen<small id="nightNow"></small></span><input type="checkbox" class="sw" id="nt"></label>
+  <label class="row"><span class="t">Von</span><select class="f" id="nf"></select></label>
+  <label class="row"><span class="t">Bis</span><select class="f" id="ne"></select></label>
+  <label class="row"><span class="t">Display ganz ausschalten</span><input type="checkbox" class="sw" id="noff"></label>
+  <div class="row slider" id="nbRow">
+    <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z" fill="currentColor"/></svg>
+    <input id="nb" type="range" min="0" max="255" aria-label="Helligkeit nachts">
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></g></svg>
+  </div>
+</div>
+<p class="foot">In dieser Zeit leuchtet das Display mit der Nachthelligkeit oder bleibt aus. Die Live-Ansicht läuft weiter.</p>
+
+<h2>Abfahrten</h2>
+<div class="group" id="stops"></div>
+<div class="group hide" id="finder" style="margin-top:12px">
+  <label class="row"><span class="t">Haltestelle</span><input class="f" id="q" placeholder="Name suchen" autocomplete="off" enterkeyhint="search"></label>
+  <div id="hits"></div>
+</div>
+<p class="foot" id="stopsFoot">Bis zu drei Linien, jeweils an einer Haltestelle in einer Richtung. Angezeigt werden die nächste und die übernächste Abfahrt, mit Echtzeitdaten von Transitous.</p>
+
 <h2>Wetter-Standort</h2>
 <div class="group">
   <label class="row"><span class="t">Name</span><input class="f" id="place" maxlength="14" autocomplete="off"></label>
@@ -123,6 +155,7 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
   <div class="row"><span class="t">IP-Adresse</span><span class="v" id="ip"></span></div>
   <div class="row"><span class="t">Läuft seit</span><span class="v" id="up"></span></div>
   <div class="row"><span class="t">Freier Speicher</span><span class="v" id="heap"></span></div>
+  <div class="row"><span class="t">Firmware</span><span class="v" id="ver"></span></div>
 </div>
 
 <h2></h2>
@@ -137,7 +170,9 @@ let st,built=false,secTimer,toastTimer;
 
 function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.classList.remove('show'),1400)}
 function setVal(id,v){const e=$(id);if(document.activeElement!==e)e.value=v}
-function paintRange(){const r=$('#br');r.style.setProperty('--p',(r.value/255*100)+'%')}
+function paintRange(){['#br','#nb'].forEach(k=>{const r=$(k);r.style.setProperty('--p',(r.value/255*100)+'%')})}
+const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
+for(let h=0;h<24;h++)['#nf','#ne'].forEach(k=>$(k).add(new Option(String(h).padStart(2,'0')+':00 Uhr',h)));
 function signal(r){return (r>-60?'Ausgezeichnet':r>-70?'Gut':r>-80?'Mittel':'Schwach')+' ('+r+' dBm)'}
 function uptime(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
   return d?d+(d==1?' Tag ':' Tagen ')+h+' Std.':h?h+' Std. '+m+' Min.':m+' Min.'}
@@ -169,6 +204,75 @@ function render(){
   $('#ssid').textContent=st.sys.ssid;$('#rssi').textContent=signal(st.sys.rssi);$('#ip').textContent=st.sys.ip;
   $('#up').textContent=uptime(st.sys.up);$('#heap').textContent=(st.sys.heap/1024).toFixed(1).replace('.',',')+' KB';
   $('#net').textContent=st.sys.ip;
+  $('#ver').textContent=st.sys.ver+(st.sys.ota?' · Update per WLAN':'');
+  const c=st.cfg;
+  if(document.activeElement!==$('#nt'))$('#nt').checked=c.nt;
+  if(document.activeElement!==$('#noff'))$('#noff').checked=c.noff;
+  setVal('#nf',c.nf);setVal('#ne',c.ne);
+  if(document.activeElement!==$('#nb')){$('#nb').value=c.nb;paintRange()}
+  $('#nbRow').classList.toggle('hide',c.noff);
+  $('#nightNow').textContent=c.nt?(st.sys.night?'Jetzt aktiv':'Aus bis '+String(c.nf).padStart(2,'0')+':00 Uhr'):'';
+  renderStops();
+}
+
+// ---- departures: stops are chosen from Transitous (open public transport data, allows browser requests)
+const API='https://api.transitous.org/api/v1/';
+let stopsKey='';
+function renderStops(){
+  const list=st.cfg.stops,key=JSON.stringify(list);
+  if(key===stopsKey)return;stopsKey=key;
+  const g=$('#stops');g.innerHTML='';
+  list.forEach((s,i)=>{
+    const r=document.createElement('div');r.className='row';
+    r.innerHTML='<span class="badge"></span><span class="t"><input class="f" style="text-align:left;color:var(--label);width:100%" maxlength="32" aria-label="Name der Haltestelle"><small></small></span><button class="del" aria-label="Entfernen">−</button>';
+    r.querySelector('.badge').textContent=s.line||'?';
+    const inp=r.querySelector('input');inp.value=s.name;
+    inp.onchange=()=>{const l=st.cfg.stops.slice();l[i]=Object.assign({},l[i],{name:inp.value.trim()||s.name});saveStops(l,'Name gespeichert')};
+    inp.onkeydown=ev=>{if(ev.key==='Enter')inp.blur()};
+    r.querySelector('small').textContent=s.to?'Richtung '+s.to:'';
+    r.querySelector('.del').onclick=()=>{const l=st.cfg.stops.slice();l.splice(i,1);saveStops(l,'Linie '+(s.line||'')+' entfernt')};
+    g.appendChild(r);
+  });
+  if(list.length<3){
+    const a=document.createElement('button');a.className='row link';a.textContent='Linie hinzufügen';
+    a.onclick=()=>{$('#finder').classList.remove('hide');$('#q').focus()};g.appendChild(a);
+  }
+}
+function saveStops(l,msg){stopsKey='';save({stops:JSON.stringify(l)},msg)}
+function shortName(n){return n.replace(/^(Köln|Bonn|Düsseldorf|Berlin|Hamburg|München|Frankfurt|Stuttgart)\s+/,'')}
+function hitRow(html,fn){const b=document.createElement('button');b.className='row pick';b.innerHTML=html;b.onclick=fn;$('#hits').appendChild(b);return b}
+function note(t){$('#hits').innerHTML='';hitRow('<span class="t" style="color:var(--sec)">'+esc(t)+'</span>',()=>{})}
+let qTimer;
+$('#q').oninput=()=>{clearTimeout(qTimer);qTimer=setTimeout(search,400)};
+$('#q').onkeydown=ev=>{if(ev.key==='Enter'){clearTimeout(qTimer);search()}};
+async function search(){
+  const q=$('#q').value.trim();if(q.length<3){$('#hits').innerHTML='';return}
+  note('Suche …');
+  try{
+    const u=API+'geocode?type=STOP&text='+encodeURIComponent(q)+'&place='+st.cfg.lat+','+st.cfg.lon;
+    const r=await (await fetch(u)).json(),seen=new Set();$('#hits').innerHTML='';
+    r.filter(s=>!seen.has(s.name)&&seen.add(s.name)).slice(0,6).forEach(s=>hitRow('<span class="t">'+esc(s.name)+'</span><span class="v">›</span>',()=>lines(s)));
+    if(!$('#hits').children.length)note('Keine Haltestelle gefunden');
+  }catch(e){note('Suche nicht möglich – keine Internetverbindung?')}
+}
+async function lines(s){
+  note('Linien werden geladen …');
+  try{
+    const r=await (await fetch(API+'stoptimes?n=60&radius=120&stopId='+encodeURIComponent(s.id))).json(),m=new Map();
+    (r.stopTimes||[]).forEach(t=>{const line=t.routeShortName||t.displayName||'';if(!line)return;
+      const k=t.place.stopId+'|'+line;if(!m.has(k))m.set(k,{id:t.place.stopId,line,name:shortName(t.place.name),to:new Set(),mode:t.mode});
+      m.get(k).to.add(shortName(t.headsign||''))});
+    $('#hits').innerHTML='';
+    hitRow('<span class="t" style="color:var(--sec)">'+esc(s.name)+' – Linie und Richtung wählen</span>',()=>search());
+    [...m.values()].sort((a,b)=>a.line.localeCompare(b.line,'de',{numeric:true})).forEach(o=>{
+      const to=[...o.to].filter(Boolean).join(', ');
+      hitRow('<span class="badge">'+esc(o.line)+'</span><span class="t">'+esc(o.name)+'<small>Richtung '+esc(to)+'</small></span><span class="v">+</span>',()=>{
+        saveStops(st.cfg.stops.concat([{id:o.id,line:o.line,name:o.name,to}]),'Linie '+o.line+' hinzugefügt');
+        $('#finder').classList.add('hide');$('#q').value='';$('#hits').innerHTML='';
+      });
+    });
+    if(m.size===0)note('Keine Abfahrten an dieser Haltestelle gefunden');
+  }catch(e){note('Laden nicht möglich – keine Internetverbindung?')}
 }
 
 async function load(){try{const r=await fetch('/api/state',{cache:'no-store'});st=await r.json();render()}catch(e){}}
@@ -187,6 +291,12 @@ $('#inc').onclick=()=>setSec(+$('#sec').value+1);
 $('#sec').onchange=()=>setSec(+$('#sec').value);
 $('#br').oninput=paintRange;
 $('#br').onchange=()=>save({br:$('#br').value},'Helligkeit gespeichert');
+$('#nb').oninput=paintRange;
+$('#nb').onchange=()=>save({nb:$('#nb').value},'Nachthelligkeit gespeichert');
+$('#nt').onchange=()=>save({nt:$('#nt').checked?1:0},$('#nt').checked?'Nachtmodus ein':'Nachtmodus aus');
+$('#noff').onchange=()=>save({noff:$('#noff').checked?1:0});
+$('#nf').onchange=()=>save({nf:$('#nf').value});
+$('#ne').onchange=()=>save({ne:$('#ne').value});
 ['place','lat','lon','router'].forEach(k=>{const e=$('#'+k);
   e.onchange=()=>save({[k]:e.value.trim()});
   e.onkeydown=ev=>{if(ev.key==='Enter')e.blur()}});
