@@ -1,6 +1,6 @@
 # JADE – Just another DevicE
 
-JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zoll-OLED. Es zeigt im Wechsel deine DSL-Geschwindigkeit, das Wetter, eine Regenwarnung, die nächsten Abfahrten von Bus und Bahn sowie die Kurse von DAX und NASDAQ an. Eingestellt wird alles über eine Weboberfläche im Stil der iOS-Einstellungen, direkt vom iPhone oder Mac aus.
+JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zoll-OLED. Es zeigt im Wechsel deine DSL-Geschwindigkeit, das Wetter, eine Regenwarnung, die nächsten Abfahrten von Bus und Bahn, die Müllabfuhr-Termine (Köln) sowie die Kurse von DAX und NASDAQ an. Eingestellt wird alles über eine Weboberfläche im Stil der iOS-Einstellungen, direkt vom iPhone oder Mac aus.
 
 ![JADE in Aktion](docs/bilder/jade-animation.gif)
 
@@ -15,6 +15,7 @@ JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zo
 | **3-Tage-Vorhersage** | Heute und die nächsten zwei Tage mit Symbol, Höchst- und Tiefstwert, Regenwahrscheinlichkeit | Open-Meteo |
 | **Regen** | „Regen erwartet in 5:11 Std.“ oder, wenn es schon regnet, wann er aufhört | Open-Meteo, 15-Minuten-Raster für 24 Stunden |
 | **Abfahrten** | Bis zu drei Linien an deinen Haltestellen, jeweils in einer Richtung: nächste und übernächste Abfahrt als Uhrzeit, mit Verspätung, ausgefallene Fahrten werden ausgelassen | [Transitous](https://transitous.org) (offene Fahrplandaten mit Echtzeit) |
+| **Müllabfuhr** | Nächster Termin für Restmüll, Gelbe Tonne und Altpapier; „Morgen“ und „Heute“ werden hervorgehoben | Abfallkalender der [AWB Köln](https://www.awbkoeln.de) (nur Köln) |
 | **DAX** | Kurs, Veränderung zum Vortag in Prozent, Tagesverlauf als Mini-Chart | Yahoo Finance |
 | **NASDAQ Composite** | wie DAX | Yahoo Finance |
 
@@ -33,7 +34,8 @@ Erreichbar unter **http://jade.local** (oder über die IP-Adresse, die das Displ
 - **Anzeigedauer** pro Seite: 2 bis 60 Sekunden
 - **Helligkeit** des Displays
 - **Nachtmodus**: Zeitraum, Nachthelligkeit oder ganz aus
-- **Abfahrten**: Haltestelle suchen, dann Linie und Richtung antippen
+- **Abfahrten**: Haltestelle suchen, dann Linie und Richtung antippen; optional ein kurzes Logo wie „KVB“ statt der Überschrift
+- **Müllabfuhr**: Straße und Hausnummer in Köln
 - **Wetter-Standort** als Name und Koordinaten
 - **FRITZ!Box-Adresse**, falls sie nicht das Standard-Gateway ist
 - WLAN-Status, Laufzeit, freier Speicher
@@ -120,6 +122,8 @@ Das WLAN-Passwort wird nur auf dem Board gespeichert, nicht im Code.
 
 **Abfahrten:** In der Weboberfläche unter *Abfahrten* auf „Linie hinzufügen“ tippen, die Haltestelle suchen und dann Linie und Richtung wählen. Die Richtung ergibt sich aus dem Bahnsteig. Den angezeigten Namen kannst du antippen und kürzen, damit er aufs Display passt. Die Suche fragt Transitous direkt aus deinem Browser ab und bevorzugt Haltestellen nahe dem Wetter-Standort.
 
+**Müllabfuhr:** Straße und Hausnummer eintragen. Die Weboberfläche sucht die Adresse direkt bei der AWB Köln und zeigt an, für welche Adresse der Kalender gilt. Die Adresse wird nur auf dem Gerät gespeichert.
+
 **Wetter-Standort:** Voreingestellt ist die Kölner Innenstadt. Trage in der Weboberfläche die Koordinaten deines Orts ein. Apple Karten zeigt sie an, wenn du einen Ort antippst und nach unten scrollst.
 
 ## Wie oft JADE Daten abruft
@@ -129,6 +133,7 @@ Das WLAN-Passwort wird nur auf dem Board gespeichert, nicht im Code.
 | DSL-Leitung | alle 10 Minuten | neuer Versuch nach 1 Minute, letzter Wert bleibt stehen |
 | Wetter, Vorhersage, Regen | alle 10 Minuten (ein gemeinsamer Abruf) | wie oben |
 | Abfahrten | jede Haltestelle jede Minute | wie oben |
+| Müllabfuhr | alle 3 Stunden | neuer Versuch nach 5 Minuten |
 | DAX, NASDAQ | alle 2 Minuten | wie oben |
 
 Abgerufen wird nur, wenn die zugehörige Seite eingeschaltet ist, und nur, während das Display gerade stillsteht. So bleiben die Animationen flüssig.
@@ -165,7 +170,7 @@ JADE/
 | `/screen` | GET | Aktueller Bildschirminhalt als 1024 Byte (SSD1306-Bildspeicher) |
 | `/wifi` | POST | WLAN-Zugang löschen und neu starten |
 
-Felder für `/api/config`: `p_dsl`, `p_now`, `p_days`, `p_rain`, `p_dep`, `p_dax`, `p_ndq` (jeweils `1` oder `0`), `sec` (2–60), `br` (0–255), `place`, `lat`, `lon`, `router`, `nt` (Nachtmodus `1`/`0`), `nf` und `ne` (Beginn und Ende, volle Stunde 0–23), `nb` (Nachthelligkeit 0–255), `noff` (nachts aus `1`/`0`), `stops` (JSON-Liste mit bis zu drei Einträgen `{"id": Bahnsteig-ID bei Transitous, "line": "18", "name": "Anzeigename", "to": "Richtung"}`).
+Felder für `/api/config`: `p_dsl`, `p_now`, `p_days`, `p_rain`, `p_dep`, `p_dax`, `p_ndq` (jeweils `1` oder `0`), `sec` (2–60), `br` (0–255), `place`, `lat`, `lon`, `router`, `nt` (Nachtmodus `1`/`0`), `nf` und `ne` (Beginn und Ende, volle Stunde 0–23), `nb` (Nachthelligkeit 0–255), `noff` (nachts aus `1`/`0`), `dt` (Logo-Text, max. 8 Zeichen, leer = „Abfahrten“), `ws`, `wn`, `wa`, `wl` (Müllabfuhr: AWB-Straßencode, Hausnummer, Zusatz, Anzeigetext), `stops` (JSON-Liste mit bis zu drei Einträgen `{"id": Bahnsteig-ID bei Transitous, "line": "18", "name": "Anzeigename", "to": "Richtung"}`).
 
 Beispiel: NASDAQ ausschalten und 8 Sekunden pro Seite einstellen:
 

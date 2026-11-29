@@ -1,6 +1,6 @@
 // JADE – Just another DevicE. Info display for ideaspark NodeMCU ESP8266 with 0.96" OLED (SSD1306, SDA=GPIO12, SCL=GPIO14)
 // Pages: DSL line speed (FRITZ!Box UPnP), current weather, 3-day forecast, rain countdown (Open-Meteo),
-// public transport departures (Transitous / MOTIS), DAX and NASDAQ Composite (Yahoo Finance).
+// public transport departures (Transitous / MOTIS), waste collection dates (AWB Köln), DAX and NASDAQ Composite (Yahoo Finance).
 // Web settings at http://jade.local (iOS Settings style). WLAN setup via hotspot "JADE-Setup".
 // Firmware updates over WLAN with ArduinoOTA (password in secrets.h, see README).
 
@@ -30,17 +30,20 @@ ESP8266WebServer server(80);
 const char *HOSTNAME = "jade";
 const char *FW_VERSION = "2.1";
 const char *TZ_BERLIN = "CET-1CEST,M3.5.0,M10.5.0/3";
-const unsigned long DSL_EVERY = 10UL * 60000, WX_EVERY = 10UL * 60000, QUOTE_EVERY = 2UL * 60000, DEP_EVERY = 60000, RETRY = 60000;
+const unsigned long DSL_EVERY = 10UL * 60000, WX_EVERY = 10UL * 60000, QUOTE_EVERY = 2UL * 60000, DEP_EVERY = 60000, WASTE_EVERY = 3UL * 3600000, RETRY = 60000;
 const int MAX_STOPS = 3;
 
-enum { P_DSL, P_NOW, P_DAYS, P_RAIN, P_DEP, P_DAX, P_NDQ, P_COUNT };
-const char *const PAGE_KEY[P_COUNT] = {"dsl", "now", "days", "rain", "dep", "dax", "ndq"};
-const char *const PAGE_NAME[P_COUNT] = {"DSL-Leitung", "Wetter aktuell", "3-Tage-Vorhersage", "Regen", "Abfahrten", "DAX", "NASDAQ Composite"};
+enum { P_DSL, P_NOW, P_DAYS, P_RAIN, P_DEP, P_WASTE, P_DAX, P_NDQ, P_COUNT };
+const char *const PAGE_KEY[P_COUNT] = {"dsl", "now", "days", "rain", "dep", "waste", "dax", "ndq"};
+const char *const PAGE_NAME[P_COUNT] = {"DSL-Leitung", "Wetter aktuell", "3-Tage-Vorhersage", "Regen", "Abfahrten", "Müllabfuhr", "DAX", "NASDAQ Composite"};
+const int WASTE_N = 3;
+const char *const WASTE_TYPE[WASTE_N] = {"grey", "wertstoff", "blue"};  // AWB Köln bin types
+const char *const WASTE_NAME[WASTE_N] = {"Restmüll", "Gelbe Tonne", "Altpapier"};
 const char *const WDAY[7] = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
 
 // ---------------- configuration ----------------
 struct Config {
-  bool pages[P_COUNT] = {true, true, true, true, true, true, true};
+  bool pages[P_COUNT] = {true, true, true, true, true, true, true, true};
   uint16_t pageSec = 5;
   uint8_t contrast = 200;
   String place = "Köln";
@@ -51,6 +54,8 @@ struct Config {
   bool night = true;                // dim the display at night
   uint8_t nightFrom = 22, nightTo = 6, nightBr = 0;
   bool nightOff = false;            // switch the display off instead of dimming
+  String depTitle = "";             // short operator name shown as a logo badge, e.g. "KVB"; empty = "Abfahrten"
+  String wStreet = "", wNo = "", wAdd = "", wLabel = "";  // AWB Köln street code, house number, addition, display text
 } cfg;
 
 void stopsFromJson(JsonArrayConst a) {
@@ -100,6 +105,8 @@ void loadConfig() {
   cfg.nightTo = (d["nightTo"] | (int)cfg.nightTo) % 24;
   cfg.nightBr = d["nightBr"] | cfg.nightBr;
   cfg.nightOff = d["nightOff"] | cfg.nightOff;
+  cfg.depTitle = d["depTitle"] | "";
+  cfg.wStreet = d["wStreet"] | ""; cfg.wNo = d["wNo"] | ""; cfg.wAdd = d["wAdd"] | ""; cfg.wLabel = d["wLabel"] | "";
 }
 
 void saveConfig() {
@@ -110,6 +117,8 @@ void saveConfig() {
   stopsToJson(d["stops"].to<JsonArray>());
   d["night"] = cfg.night; d["nightFrom"] = cfg.nightFrom; d["nightTo"] = cfg.nightTo;
   d["nightBr"] = cfg.nightBr; d["nightOff"] = cfg.nightOff;
+  d["depTitle"] = cfg.depTitle;
+  d["wStreet"] = cfg.wStreet; d["wNo"] = cfg.wNo; d["wAdd"] = cfg.wAdd; d["wLabel"] = cfg.wLabel;
   File f = LittleFS.open("/config.json", "w");
   if (f) { serializeJson(d, f); f.close(); }
 }
@@ -136,6 +145,10 @@ struct {
 Quote quotes[2] = {{"DAX", "%5EGDAXI", false, 0, "", 0, 0, 0, {}}, {"NASDAQ Comp.", "%5EIXIC", false, 0, "", 0, 0, 0, {}}};
 
 Departures deps[MAX_STOPS];
+
+// next two collection days per bin type, as days since 1970 (local calendar date)
+struct { bool has = false; unsigned long okMs = 0; String err; long day[WASTE_N][2]; } waste;
+unsigned long nextWaste = 0;
 
 unsigned long nextDsl = 0, nextWx = 0, nextQuote[2] = {0, 0}, nextDep[MAX_STOPS] = {0, 0, 0};
 
@@ -239,15 +252,78 @@ bool fetchQuote(Quote &q) {
   return true;
 }
 
+long daysFromCivil(int Y, int M, int D) {  // H. Hinnant
+  Y -= M <= 2;
+  long era = (Y >= 0 ? Y : Y - 399) / 400;
+  long yoe = Y - era * 400, doy = (153 * (M + (M > 2 ? -3 : 9)) + 2) / 5 + D - 1;
+  long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+  return era * 146097 + doe - 719468;
+}
+
 // "2026-11-29T16:09:00Z" -> Unix time
 time_t parseIsoUtc(const char *s) {
   int Y, M, D, h, m, sec = 0;
   if (!s || sscanf(s, "%d-%d-%dT%d:%d:%d", &Y, &M, &D, &h, &m, &sec) < 5) return 0;
-  Y -= M <= 2;  // days from civil (H. Hinnant)
-  long era = (Y >= 0 ? Y : Y - 399) / 400;
-  long yoe = Y - era * 400, doy = (153 * (M + (M > 2 ? -3 : 9)) + 2) / 5 + D - 1;
-  long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
-  return (time_t)(era * 146097 + doe - 719468) * 86400 + h * 3600 + m * 60 + sec;
+  return (time_t)daysFromCivil(Y, M, D) * 86400 + h * 3600 + m * 60 + sec;
+}
+
+long today() {
+  time_t t = time(nullptr);
+  struct tm *l = localtime(&t);
+  return daysFromCivil(l->tm_year + 1900, l->tm_mon + 1, l->tm_mday);
+}
+
+// Collection calendar of the Abfallwirtschaftsbetriebe Köln (same data as the calendar on awbkoeln.de).
+// Plain HTTP is offered by the server, so no TLS memory is needed. Asks for this and the next two months.
+bool fetchWaste() {
+  if (!clockValid()) { waste.err = "Uhrzeit fehlt"; return false; }
+  time_t t = time(nullptr);
+  struct tm *l = localtime(&t);
+  int y0 = l->tm_year + 1900, m0 = l->tm_mon + 1, m1 = (m0 + 1) % 12 + 1, y1 = m1 < m0 ? y0 + 1 : y0;
+  WiFiClient c;
+  HTTPClient h;
+  h.setTimeout(8000);
+  h.useHTTP10(true);
+  String url = "http://www.awbkoeln.de/api/calendar?building_number=" + urlEncode(cfg.wNo) + "&building_number_addition=" + urlEncode(cfg.wAdd) +
+               "&street_code=" + urlEncode(cfg.wStreet) + "&start_year=" + y0 + "&end_year=" + y1 + "&start_month=" + m0 + "&end_month=" + m1 + "&form=json";
+  if (!h.begin(c, url)) { waste.err = "Adresse ungültig"; return false; }
+  int code = h.GET();
+  if (code != 200) { waste.err = "HTTP " + String(code); h.end(); return false; }
+  JsonDocument d;
+  DeserializationError e = deserializeJson(d, h.getStream());
+  h.end();
+  if (e || !d["data"].is<JsonArray>()) { waste.err = "Antwort unlesbar"; return false; }
+  long now = today();
+  for (int k = 0; k < WASTE_N; k++) waste.day[k][0] = waste.day[k][1] = 0;
+  for (JsonObject o : d["data"].as<JsonArray>()) {
+    long day = daysFromCivil(o["year"] | 0, o["month"] | 0, o["day"] | 0);
+    if (day < now) continue;
+    for (int k = 0; k < WASTE_N; k++) {
+      if (strcmp(o["type"] | "", WASTE_TYPE[k])) continue;
+      long *n = waste.day[k];  // keep the two earliest
+      if (!n[0] || day < n[0]) { n[1] = n[0]; n[0] = day; }
+      else if (day != n[0] && (!n[1] || day < n[1])) n[1] = day;
+    }
+  }
+  waste.has = true; waste.okMs = millis(); waste.err = "";
+  return true;
+}
+
+long nextCollection(int k) {  // 0 = none known
+  long now = today();
+  for (int i = 0; i < 2; i++) if (waste.day[k][i] >= now) return waste.day[k][i];
+  return 0;
+}
+
+// "Heute", "Morgen" or "Fr 4.12."
+String collectionText(long day) {
+  if (!day) return "–";
+  long diff = day - today();
+  if (diff == 0) return "Heute";
+  if (diff == 1) return "Morgen";
+  time_t t = (time_t)day * 86400 + 12 * 3600;
+  struct tm *g = gmtime(&t);
+  return String(WDAY[g->tm_wday]) + " " + g->tm_mday + "." + (g->tm_mon + 1) + ".";
 }
 
 String urlEncode(const String &s) {
@@ -553,7 +629,16 @@ void pageRain() {
 }
 
 void pageDep() {
-  header("Abfahrten");
+  if (cfg.depTitle.length()) {  // operator name as an inverted logo badge
+    oled.setFont(u8g2_font_helvB08_tf);
+    int w = oled.getUTF8Width(cfg.depTitle.c_str()) + 8;
+    oled.drawRBox(0, 0, w, 11, 2);
+    oled.setDrawColor(0);
+    oled.drawUTF8(4, 9, cfg.depTitle.c_str());
+    oled.setDrawColor(1);
+    oled.setFont(u8g2_font_helvR08_tf);
+    textRight(clockValid() ? hhmm(time(nullptr)) : String("--:--"), 128, 9);
+  } else header("Abfahrten");
   if (cfg.nStops == 0) {
     oled.setFont(u8g2_font_helvB10_tf);
     textCenter("Keine Haltestelle", 64, 36);
@@ -594,6 +679,43 @@ void pageDep() {
       if (!nm.endsWith(".")) nm += ".";
     }
     oled.drawUTF8(bw + 4, base, nm.c_str());
+  }
+}
+
+void binGlyph(int x, int base) {  // 9 x 11 px waste bin
+  int top = base - 11;
+  oled.drawBox(x + 3, top, 3, 1);       // handle
+  oled.drawBox(x, top + 1, 9, 2);       // lid
+  oled.drawFrame(x + 1, top + 3, 7, 8); // body
+  oled.drawVLine(x + 3, top + 5, 4);
+  oled.drawVLine(x + 5, top + 5, 4);
+}
+
+void pageWaste() {
+  header("Müllabfuhr");
+  if (!cfg.wStreet.length()) {
+    oled.setFont(u8g2_font_helvB10_tf);
+    textCenter("Keine Adresse", 64, 36);
+    oled.setFont(u8g2_font_helvR08_tf);
+    textCenter("in jade.local einrichten", 64, 52);
+    return;
+  }
+  if (!waste.has) return noData(waste.err);
+  for (int k = 0; k < WASTE_N; k++) {
+    int base = 27 + k * 18;
+    binGlyph(0, base);
+    oled.setFont(u8g2_font_helvR08_tf);
+    oled.drawUTF8(14, base - 1, WASTE_NAME[k]);
+    long day = nextCollection(k);
+    String t = collectionText(day);
+    oled.setFont(u8g2_font_helvB08_tf);
+    int w = oled.getUTF8Width(t.c_str());
+    if (day && day - today() <= 1) {  // today / tomorrow: inverted pill as a reminder
+      oled.drawRBox(128 - w - 8, base - 11, w + 8, 13, 3);
+      oled.setDrawColor(0);
+      oled.drawUTF8(128 - w - 4, base - 1, t.c_str());
+      oled.setDrawColor(1);
+    } else oled.drawUTF8(128 - w, base - 1, t.c_str());
   }
 }
 
@@ -640,6 +762,7 @@ void drawPage(int i) {
     case P_DAYS: pageDays(); break;
     case P_RAIN: pageRain(); break;
     case P_DEP: pageDep(); break;
+    case P_WASTE: pageWaste(); break;
     case P_DAX: pageQuote(quotes[0]); break;
     case P_NDQ: pageQuote(quotes[1]); break;
   }
@@ -718,6 +841,10 @@ void pageSummary(int i, String &value, String &status, bool &error) {
       if (!err.length() && deps[k].err.length()) err = deps[k].err;
     }
   }
+  else if (i == P_WASTE) {
+    if (!cfg.wStreet.length()) { status = "Keine Adresse eingerichtet"; error = false; value = ""; return; }
+    has = waste.has; okMs = waste.okMs; err = waste.err;
+  }
   else { const Quote &q = quotes[i - P_DAX]; has = q.has; okMs = q.okMs; err = q.err; }
   error = err.length() > 0;
   status = error ? "Fehler: " + err + (has ? ", letzter Wert " + ago(okMs) : String("")) : has ? ago(okMs) : String("Wird geladen …");
@@ -746,6 +873,12 @@ void pageSummary(int i, String &value, String &status, bool &error) {
         value += (cfg.stops[k].line.length() ? cfg.stops[k].line : cfg.stops[k].name) + ": " + (deps[k].has ? depText(k, ", ") : String("?"));
       }
       break;
+    case P_WASTE:
+      for (int k = 0; k < WASTE_N; k++) {
+        if (k) value += "  ·  ";
+        value += String(WASTE_NAME[k]) + " " + collectionText(nextCollection(k));
+      }
+      break;
     default: {
       const Quote &q = quotes[i - P_DAX];
       value = fmtNum(q.price, 2, true) + "  " + pctText(pct(q));
@@ -766,6 +899,7 @@ void sendState() {
   c["sec"] = cfg.pageSec; c["br"] = cfg.contrast; c["place"] = cfg.place;
   c["lat"] = String(cfg.lat, 4); c["lon"] = String(cfg.lon, 4); c["router"] = cfg.router;
   stopsToJson(c["stops"].to<JsonArray>());
+  c["dt"] = cfg.depTitle; c["ws"] = cfg.wStreet; c["wn"] = cfg.wNo; c["wa"] = cfg.wAdd; c["wl"] = cfg.wLabel;
   c["nt"] = cfg.night; c["nf"] = cfg.nightFrom; c["ne"] = cfg.nightTo; c["nb"] = cfg.nightBr; c["noff"] = cfg.nightOff;
   JsonObject s = d["sys"].to<JsonObject>();
   s["ver"] = FW_VERSION; s["ota"] = strlen(OTA_PASSWORD) > 0; s["night"] = isNight();
@@ -791,6 +925,15 @@ void handleConfig() {
   if (server.hasArg("ne")) cfg.nightTo = constrain(server.arg("ne").toInt(), 0, 23);
   if (server.hasArg("nb")) cfg.nightBr = constrain(server.arg("nb").toInt(), 0, 255);
   if (server.hasArg("noff")) cfg.nightOff = server.arg("noff") == "1";
+  if (server.hasArg("dt")) { cfg.depTitle = server.arg("dt"); cfg.depTitle.trim(); cfg.depTitle = cfg.depTitle.substring(0, 8); }
+  bool wasteChanged = false;
+  if (server.hasArg("ws")) {
+    cfg.wStreet = server.arg("ws").substring(0, 10);
+    cfg.wNo = server.arg("wn").substring(0, 10);
+    cfg.wAdd = server.arg("wa").substring(0, 10);
+    cfg.wLabel = server.arg("wl").substring(0, 60);
+    wasteChanged = true;
+  }
   bool stopsChanged = false;
   if (server.hasArg("stops")) {
     JsonDocument s;
@@ -810,6 +953,7 @@ void handleConfig() {
   saveConfig();
   if (cfg.lat != oldLat || cfg.lon != oldLon) { wx.has = false; nextWx = millis(); }
   if (cfg.router != oldRouter) { dsl.has = false; nextDsl = millis(); }
+  if (wasteChanged) { waste.has = false; waste.err = ""; nextWaste = millis(); }
   if (stopsChanged)
     for (int k = 0; k < MAX_STOPS; k++) { deps[k] = Departures(); nextDep[k] = millis(); }
   applyBrightness(true);
@@ -916,11 +1060,12 @@ void fetchOne() {
   if (cfg.pages[P_DEP])
     for (int i = 0; i < cfg.nStops; i++)
       if (due(nextDep[i])) { nextDep[i] = millis() + (fetchDepartures(i) ? DEP_EVERY : RETRY); return; }
+  if (pageOn(P_WASTE) && due(nextWaste)) { nextWaste = millis() + (fetchWaste() ? WASTE_EVERY : 5 * RETRY); return; }
   for (int i = 0; i < 2; i++)
     if (cfg.pages[P_DAX + i] && due(nextQuote[i])) { nextQuote[i] = millis() + (fetchQuote(quotes[i]) ? QUOTE_EVERY : RETRY); return; }
 }
 
-bool pageOn(int p) { return cfg.pages[p] && (p != P_DEP || cfg.nStops > 0); }
+bool pageOn(int p) { return cfg.pages[p] && (p != P_DEP || cfg.nStops > 0) && (p != P_WASTE || cfg.wStreet.length()); }
 
 int nextPage(int cur) {
   for (int k = 1; k <= P_COUNT; k++) {

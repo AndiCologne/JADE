@@ -137,7 +137,18 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
   <label class="row"><span class="t">Haltestelle</span><input class="f" id="q" placeholder="Name suchen" autocomplete="off" enterkeyhint="search"></label>
   <div id="hits"></div>
 </div>
+<div class="group" style="margin-top:12px">
+  <label class="row"><span class="t">Logo<small>Ersetzt „Abfahrten“, z. B. KVB</small></span><input class="f" id="dt" maxlength="8" placeholder="Keins" autocomplete="off"></label>
+</div>
 <p class="foot" id="stopsFoot">Bis zu drei Linien, jeweils an einer Haltestelle in einer Richtung. Angezeigt werden die nächste und die übernächste Abfahrt, mit Echtzeitdaten von Transitous.</p>
+
+<h2>Müllabfuhr (Köln)</h2>
+<div class="group">
+  <label class="row"><span class="t">Straße</span><input class="f" id="wst" placeholder="z. B. Neumarkt" autocomplete="off"></label>
+  <label class="row"><span class="t">Hausnummer</span><input class="f" id="wno" placeholder="1" autocomplete="off" style="flex:none;width:6ch"></label>
+  <div class="row"><span class="t">Abfuhrkalender für</span><span class="v" id="wl"></span></div>
+</div>
+<p class="foot">Termine für Restmüll, Gelbe Tonne und Altpapier aus dem Abfallkalender der AWB Köln. Am Vortag und am Abholtag hebt das Display den Termin hervor.</p>
 
 <h2>Wetter-Standort</h2>
 <div class="group">
@@ -213,6 +224,27 @@ function render(){
   $('#nbRow').classList.toggle('hide',c.noff);
   $('#nightNow').textContent=c.nt?(st.sys.night?'Jetzt aktiv':'Aus bis '+String(c.nf).padStart(2,'0')+':00 Uhr'):'';
   renderStops();
+  setVal('#dt',c.dt);
+  $('#wl').textContent=c.wl||'Keine Adresse';
+  if(!wEdit&&c.ws&&document.activeElement!==$('#wst')&&document.activeElement!==$('#wno')){
+    const m=(c.wl||'').match(/^(.*?)\s+(\S+),/);if(m){$('#wst').value=m[1];$('#wno').value=c.wn+(c.wa||'')}}
+}
+
+// ---- waste collection: the address is resolved to the AWB street code in the browser (the AWB API allows it)
+let wEdit=false;
+async function wasteLookup(){
+  const st0=$('#wst').value.trim(),no=$('#wno').value.trim();
+  if(!st0||!no){wEdit=true;return}
+  const m=no.match(/^(\d+)\s*([a-zA-Z]?)$/);
+  if(!m){toast('Hausnummer ungültig');return}
+  try{
+    const u='https://www.awbkoeln.de/api/streets?form=json&street_name='+encodeURIComponent(st0)+'&building_number='+m[1]+'&building_number_addition='+encodeURIComponent(m[2]);
+    const r=(await (await fetch(u)).json()).data||[];
+    if(!r.length){toast('Adresse nicht gefunden');return}
+    const a=r[0];wEdit=false;
+    save({ws:a.street_code,wn:a.building_number_plain||m[1],wa:a.building_number_addition||m[2],
+      wl:a.street_name+' '+a.building_number+', '+a.zipcode+' '+a.district},'Adresse gespeichert');
+  }catch(e){toast('AWB nicht erreichbar')}
 }
 
 // ---- departures: stops are chosen from Transitous (open public transport data, allows browser requests)
@@ -292,6 +324,8 @@ $('#sec').onchange=()=>setSec(+$('#sec').value);
 $('#br').oninput=paintRange;
 $('#br').onchange=()=>save({br:$('#br').value},'Helligkeit gespeichert');
 $('#nb').oninput=paintRange;
+$('#dt').onchange=()=>save({dt:$('#dt').value.trim()},'Logo gespeichert');
+['#wst','#wno'].forEach(k=>{$(k).oninput=()=>wEdit=true;$(k).onchange=wasteLookup;$(k).onkeydown=ev=>{if(ev.key==='Enter')$(k).blur()}});
 $('#nb').onchange=()=>save({nb:$('#nb').value},'Nachthelligkeit gespeichert');
 $('#nt').onchange=()=>save({nt:$('#nt').checked?1:0},$('#nt').checked?'Nachtmodus ein':'Nachtmodus aus');
 $('#noff').onchange=()=>save({noff:$('#noff').checked?1:0});
