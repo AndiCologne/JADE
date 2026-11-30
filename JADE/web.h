@@ -140,7 +140,7 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
 <div class="group">
   <label class="row"><span class="t">Straße</span><input class="f" id="wst" placeholder="z. B. Neumarkt" autocomplete="off"></label>
   <label class="row"><span class="t">Hausnummer</span><input class="f" id="wno" placeholder="1" autocomplete="off" style="flex:none;width:6ch"></label>
-  <div class="row"><span class="t">Abfuhrkalender für</span><span class="v" id="wl"></span></div>
+  <div class="row"><span class="t" style="flex:none">Abfuhrkalender für</span><span class="v" id="wl" style="flex:1;min-width:0"></span></div>
 </div>
 <p class="foot">Termine für Restmüll, Gelbe Tonne und Altpapier aus dem Abfallkalender der AWB Köln. Am Vortag und am Abholtag hebt das Display den Termin hervor.</p>
 
