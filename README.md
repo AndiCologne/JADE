@@ -1,6 +1,6 @@
 # JADE – Just another DevicE
 
-JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zoll-OLED. Es zeigt im Wechsel deine DSL-Geschwindigkeit, das Wetter, eine Regenwarnung, die nächsten Abfahrten von Bus und Bahn, die Müllabfuhr-Termine (Köln) sowie die Kurse von DAX und NASDAQ an. Eingestellt wird alles über eine Weboberfläche im Stil der iOS-Einstellungen, direkt vom iPhone oder Mac aus.
+JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zoll-OLED. Es zeigt im Wechsel deine DSL-Geschwindigkeit, Latenz und letzten Ausfall des Internetanschlusses, das Wetter, eine Regenwarnung, die nächsten Abfahrten von Bus und Bahn, die Müllabfuhr-Termine (Köln), die drei wichtigsten Nachrichten aus aller Welt sowie die Kurse von DAX und NASDAQ an. Eingestellt wird alles über eine Weboberfläche im Stil der iOS-Einstellungen, direkt vom iPhone oder Mac aus.
 
 ![JADE in Aktion](docs/bilder/jade-animation.gif)
 
@@ -11,15 +11,18 @@ JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zo
 | Seite | Inhalt | Quelle |
 |---|---|---|
 | **DSL-Leitung** | Synchronisierte Leitungsgeschwindigkeit im Down- und Upload | FRITZ!Box (UPnP, ohne Passwort) |
+| **Internet** | Latenz in Millisekunden mit Verlauf der letzten 15 Minuten, letzter Ausfall, Dauer der aktuellen Verbindung | FRITZ!Box (UPnP) und eigene Messung |
 | **Wetter aktuell** | Temperatur, Wettersymbol, Beschreibung, Tageshöchst- und Tiefstwert | [Open-Meteo](https://open-meteo.com) |
 | **3-Tage-Vorhersage** | Heute und die nächsten zwei Tage mit Symbol, Höchst- und Tiefstwert, Regenwahrscheinlichkeit | Open-Meteo |
 | **Regen** | „Regen erwartet in 5:11 Std.“ oder, wenn es schon regnet, wann er aufhört | Open-Meteo, 15-Minuten-Raster für 24 Stunden |
 | **Abfahrten** | Bis zu drei Linien an deinen Haltestellen, jeweils in einer Richtung: nächste und übernächste Abfahrt als Uhrzeit, mit Verspätung, ausgefallene Fahrten werden ausgelassen | [Transitous](https://transitous.org) (offene Fahrplandaten mit Echtzeit) |
 | **Müllabfuhr** | Nächster Termin für Restmüll, Gelbe Tonne und Altpapier; „Morgen“ und „Heute“ werden hervorgehoben | Abfallkalender der [AWB Köln](https://www.awbkoeln.de) (nur Köln) |
+| **Nachricht 1–3** | Die drei Top-Meldungen aus dem Ausland, jede auf einer eigenen Seite | [tagesschau.de](https://www.tagesschau.de/ausland), RSS |
 | **DAX** | Kurs, Veränderung zum Vortag in Prozent, Tagesverlauf als Mini-Chart | Yahoo Finance |
 | **NASDAQ Composite** | wie DAX | Yahoo Finance |
+| **QR-Code** | Code zum Abscannen, öffnet die Weboberfläche auf dem Handy | – |
 
-Die Seiten wechseln automatisch mit einer weichen Schiebe-Animation. Jede Seite lässt sich einzeln ein- und ausschalten.
+Die Seiten wechseln automatisch mit einer weichen Schiebe-Animation. Jede Seite lässt sich einzeln ein- und ausschalten und hat eine eigene Anzeigedauer.
 
 **Nachtmodus:** Von 22 bis 6 Uhr wird das Display stark gedimmt, auf Wunsch auch ganz ausgeschaltet. Zeitraum und Nachthelligkeit sind einstellbar.
 
@@ -30,8 +33,7 @@ Die Seiten wechseln automatisch mit einer weichen Schiebe-Animation. Jede Seite 
 Erreichbar unter **http://jade.local** (oder über die IP-Adresse, die das Display nach dem Start kurz anzeigt).
 
 - **Live-Ansicht** des Displays, wird jede Sekunde aktualisiert
-- **Seiten** ein- und ausschalten
-- **Anzeigedauer** pro Seite: 2 bis 60 Sekunden
+- **Seiten** ein- und ausschalten, jede mit eigener **Anzeigedauer** (Auswahl 2 bis 10 Sekunden, über die Schnittstelle bis 60)
 - **Helligkeit** des Displays
 - **Nachtmodus**: Zeitraum, Nachthelligkeit oder ganz aus
 - **Abfahrten**: Haltestelle suchen, dann Linie und Richtung antippen; optional ein kurzes Logo wie „KVB“ statt der Überschrift
@@ -73,10 +75,10 @@ arduino-cli core install esp8266:esp8266
 **2. Bibliotheken installieren**
 
 ```bash
-arduino-cli lib install U8g2 WiFiManager ArduinoJson
+arduino-cli lib install U8g2 WiFiManager ArduinoJson QRCode
 ```
 
-Getestete Versionen: ESP8266-Core 3.1.2, U8g2 2.36, WiFiManager 2.0.17, ArduinoJson 7.4.
+Getestete Versionen: ESP8266-Core 3.1.2, U8g2 2.36, WiFiManager 2.0.17, ArduinoJson 7.4, QRCode 0.0.1 (Richard Moore).
 
 **3. Passwort für Updates per WLAN festlegen**
 
@@ -131,9 +133,11 @@ Das WLAN-Passwort wird nur auf dem Board gespeichert, nicht im Code.
 | Daten | Intervall | Bei Fehler |
 |---|---|---|
 | DSL-Leitung | alle 10 Minuten | neuer Versuch nach 1 Minute, letzter Wert bleibt stehen |
+| Internet (Latenz, Verbindungsstatus) | alle 30 Sekunden | wie oben |
 | Wetter, Vorhersage, Regen | alle 10 Minuten (ein gemeinsamer Abruf) | wie oben |
 | Abfahrten | jede Haltestelle jede Minute | wie oben |
 | Müllabfuhr | alle 3 Stunden | neuer Versuch nach 5 Minuten |
+| Nachrichten | alle 15 Minuten | neuer Versuch nach 5 Minuten |
 | DAX, NASDAQ | alle 2 Minuten | wie oben |
 
 Abgerufen wird nur, wenn die zugehörige Seite eingeschaltet ist, und nur, während das Display gerade stillsteht. So bleiben die Animationen flüssig.
@@ -170,12 +174,14 @@ JADE/
 | `/screen` | GET | Aktueller Bildschirminhalt als 1024 Byte (SSD1306-Bildspeicher) |
 | `/wifi` | POST | WLAN-Zugang löschen und neu starten |
 
-Felder für `/api/config`: `p_dsl`, `p_now`, `p_days`, `p_rain`, `p_dep`, `p_dax`, `p_ndq` (jeweils `1` oder `0`), `sec` (2–60), `br` (0–255), `place`, `lat`, `lon`, `router`, `nt` (Nachtmodus `1`/`0`), `nf` und `ne` (Beginn und Ende, volle Stunde 0–23), `nb` (Nachthelligkeit 0–255), `noff` (nachts aus `1`/`0`), `dt` (Logo-Text, max. 8 Zeichen, leer = „Abfahrten“), `ws`, `wn`, `wa`, `wl` (Müllabfuhr: AWB-Straßencode, Hausnummer, Zusatz, Anzeigetext), `stops` (JSON-Liste mit bis zu drei Einträgen `{"id": Bahnsteig-ID bei Transitous, "line": "18", "name": "Anzeigename", "to": "Richtung"}`).
+Seitenschlüssel: `dsl`, `net`, `now`, `days`, `rain`, `dep`, `waste`, `news1`, `news2`, `news3`, `dax`, `ndq`, `qr`.
 
-Beispiel: NASDAQ ausschalten und 8 Sekunden pro Seite einstellen:
+Felder für `/api/config`: `p_<Seite>` (`1` oder `0`, Seite ein/aus), `t_<Seite>` (Anzeigedauer 2–60 Sekunden), `sec` (setzt die Anzeigedauer aller Seiten), `br` (0–255), `place`, `lat`, `lon`, `router`, `nt` (Nachtmodus `1`/`0`), `nf` und `ne` (Beginn und Ende, volle Stunde 0–23), `nb` (Nachthelligkeit 0–255), `noff` (nachts aus `1`/`0`), `dt` (Logo-Text, max. 8 Zeichen, leer = „Abfahrten“), `ws`, `wn`, `wa`, `wl` (Müllabfuhr: AWB-Straßencode, Hausnummer, Zusatz, Anzeigetext), `stops` (JSON-Liste mit bis zu drei Einträgen `{"id": Bahnsteig-ID bei Transitous, "line": "18", "name": "Anzeigename", "to": "Richtung"}`).
+
+Beispiel: NASDAQ ausschalten und die Abfahrten 12 Sekunden lang zeigen:
 
 ```bash
-curl -d 'p_ndq=0&sec=8' http://jade.local/api/config
+curl -d 'p_ndq=0&t_dep=12' http://jade.local/api/config
 ```
 
 ## Gut zu wissen
@@ -183,6 +189,9 @@ curl -d 'p_ndq=0&sec=8' http://jade.local/api/config
 - **Kein Passwort für die Weboberfläche.** Jeder in deinem Heimnetz kann die Einstellungen ändern. Für ein Infodisplay ist das üblich. Aus dem Internet ist JADE nicht erreichbar.
 - **Börsenkurse:** Die Yahoo-Finance-Schnittstelle ist nicht offiziell dokumentiert. Sie läuft zuverlässig, kann sich aber ändern. Die Kurse sind etwa 15 Minuten verzögert. Am Wochenende zeigt JADE den Schlusskurs vom Freitag.
 - **HTTPS ohne Zertifikatsprüfung:** Für die Kursabfrage prüft der ESP8266 das Zertifikat nicht, weil er keinen Zertifikatsspeicher hat. Es werden nur öffentliche Kurse gelesen, keine Daten gesendet.
+- **Latenz:** JADE misst die Zeit für einen TCP-Verbindungsaufbau zu `1.1.1.1` (Cloudflare), das entspricht einem Ping. Die WLAN-Strecke zur FRITZ!Box ist mitgemessen, der Wert liegt deshalb ein paar Millisekunden über dem, was ein per Kabel angeschlossener Rechner sieht.
+- **Letzter Ausfall:** Die FRITZ!Box meldet ohne Passwort, seit wann die aktuelle Internetverbindung besteht. Der Beginn dieser Verbindung gilt als Ende des letzten Ausfalls. Erlebt JADE einen Ausfall selbst mit, kennt es auch dessen Dauer. Auch eine nächtliche Zwangstrennung durch den Anbieter zählt als Ausfall.
+- **Nachrichten:** die ersten drei Meldungen aus dem RSS-Feed „Ausland“ der tagesschau, in der Reihenfolge der Redaktion. Gezeigt wird nur die Überschrift, immer in der größten Schrift, mit der sie vollständig auf das Display passt (crox, fünf Größen), mit etwas mehr Zeilenabstand, damit die Fläche ausgefüllt ist.
 - **Abfahrten:** Transitous ist ein gemeinschaftlich betriebener, offener Dienst. Die Echtzeitdaten kommen aus DELFI, dem bundesweiten Fahrplan-Datenpool. Sie decken ganz Deutschland ab, nicht nur Köln.
 - **Uhrzeit:** kommt per NTP aus dem Internet, mit automatischer Sommerzeit.
 

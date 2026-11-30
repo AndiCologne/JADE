@@ -54,6 +54,10 @@ box-shadow:0 3px 8px rgba(0,0,0,.15),0 3px 1px rgba(0,0,0,.06);transition:transf
 .num{width:3ch;border:0;background:none;color:var(--label);font:inherit;text-align:right;outline:none;padding:0;-moz-appearance:textfield}
 .num::-webkit-inner-spin-button,.num::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
 .unit{color:var(--sec);margin-left:-8px}
+.secs{flex:none;-webkit-appearance:none;appearance:none;border:0;border-radius:8px;background:var(--fill2);color:var(--label);
+font:inherit;font-size:15px;letter-spacing:-.24px;padding:5px 24px 5px 10px;cursor:pointer;outline:none;
+background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='12' viewBox='0 0 8 12'%3E%3Cpath d='M1 4.5 4 1.5 7 4.5M1 7.5 4 10.5 7 7.5' fill='none' stroke='%238e8e93' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+background-repeat:no-repeat;background-position:right 9px center}
 .step{display:flex;flex:none;background:var(--fill2);border-radius:8px;height:32px}
 .step button{width:47px;border:0;background:none;color:var(--label);font-size:24px;font-weight:300;line-height:32px;padding:0;cursor:pointer;border-radius:8px}
 .step button+button{border-left:.5px solid var(--sep);border-radius:0 8px 8px 0}
@@ -96,17 +100,7 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
 
 <h2>Seiten</h2>
 <div class="group" id="pages"></div>
-<p class="foot">Das Display zeigt die eingeschalteten Seiten nacheinander.</p>
-
-<h2>Wechsel</h2>
-<div class="group">
-  <div class="row">
-    <label class="t" for="sec">Anzeigedauer pro Seite</label>
-    <input class="num" id="sec" type="number" inputmode="numeric" min="2" max="60" aria-label="Sekunden pro Seite"><span class="unit">s</span>
-    <div class="step"><button id="dec" aria-label="Kürzer">−</button><button id="inc" aria-label="Länger">+</button></div>
-  </div>
-</div>
-<p class="foot">2 bis 60 Sekunden.</p>
+<p class="foot">Das Display zeigt die eingeschalteten Seiten nacheinander. Daneben wählst du, wie lange die Seite stehen bleibt (2 bis 10 Sekunden).</p>
 
 <h2>Helligkeit</h2>
 <div class="group">
@@ -191,11 +185,14 @@ function uptime(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math
 function build(){
   const g=$('#pages');
   st.pages.forEach((p,i)=>{
-    const l=document.createElement('label');l.className='row';
-    l.innerHTML='<span class="t"><span></span><small></small></span><input type="checkbox" class="sw">';
+    const l=document.createElement('div');l.className='row';
+    l.innerHTML='<span class="t"><span></span><small></small></span><select class="secs"></select><input type="checkbox" class="sw">';
     l.querySelector('.t>span').textContent=p.n;
     const sw=l.querySelector('.sw');sw.setAttribute('aria-label',p.n+' anzeigen');
     sw.onchange=()=>save({['p_'+p.k]:sw.checked?1:0},sw.checked?p.n+' eingeschaltet':p.n+' ausgeschaltet');
+    const tn=l.querySelector('.secs');tn.setAttribute('aria-label','Anzeigedauer für '+p.n);
+    for(let v=2;v<=10;v++)tn.add(new Option(v+' s',v));
+    tn.onchange=()=>save({['t_'+p.k]:tn.value},p.n+': '+tn.value+' Sekunden');
     g.appendChild(l);
   });
   built=true;
@@ -208,8 +205,10 @@ function render(){
     const sm=rows[i].querySelector('small'),sw=rows[i].querySelector('.sw');
     sm.textContent=p.e?p.s:(p.v||p.s);sm.className=p.e?'err':'';sm.title=p.s;
     if(document.activeElement!==sw)sw.checked=p.on;
+    const tn=rows[i].querySelector('.secs');
+    if(document.activeElement!==tn){if(![...tn.options].some(o=>o.value==p.t))tn.add(new Option(p.t+' s',p.t));tn.value=p.t}
   });
-  setVal('#sec',st.cfg.sec);setVal('#place',st.cfg.place);setVal('#router',st.cfg.router);
+  setVal('#place',st.cfg.place);setVal('#router',st.cfg.router);
   setVal('#lat',st.cfg.lat.replace('.',','));setVal('#lon',st.cfg.lon.replace('.',','));
   if(document.activeElement!==$('#br')){$('#br').value=st.cfg.br;paintRange()}
   $('#ssid').textContent=st.sys.ssid;$('#rssi').textContent=signal(st.sys.rssi);$('#ip').textContent=st.sys.ip;
@@ -316,11 +315,6 @@ async function save(o,msg){
   }catch(e){toast('Nicht gespeichert – Display nicht erreichbar')}
 }
 
-function setSec(v){v=Math.max(2,Math.min(60,v|0||5));$('#sec').value=v;clearTimeout(secTimer);
-  secTimer=setTimeout(()=>save({sec:v},v+' Sekunden pro Seite'),450)}
-$('#dec').onclick=()=>setSec(+$('#sec').value-1);
-$('#inc').onclick=()=>setSec(+$('#sec').value+1);
-$('#sec').onchange=()=>setSec(+$('#sec').value);
 $('#br').oninput=paintRange;
 $('#br').onchange=()=>save({br:$('#br').value},'Helligkeit gespeichert');
 $('#nb').oninput=paintRange;

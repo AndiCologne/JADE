@@ -1,6 +1,7 @@
 // JADE – Just another DevicE. Info display for ideaspark NodeMCU ESP8266 with 0.96" OLED (SSD1306, SDA=GPIO12, SCL=GPIO14)
 // Pages: DSL line speed (FRITZ!Box UPnP), current weather, 3-day forecast, rain countdown (Open-Meteo),
-// public transport departures (Transitous / MOTIS), waste collection dates (AWB Köln), DAX and NASDAQ Composite (Yahoo Finance).
+// internet latency and last outage, public transport departures (Transitous / MOTIS), waste collection
+// dates (AWB Köln), world news (tagesschau), QR code to this settings page, DAX and NASDAQ Composite (Yahoo Finance).
 // Web settings at http://jade.local (iOS Settings style). WLAN setup via hotspot "JADE-Setup".
 // Firmware updates over WLAN with ArduinoOTA (password in secrets.h, see README).
 
@@ -14,6 +15,7 @@
 #include <ArduinoJson.h>
 #include <LittleFS.h>
 #include <U8g2lib.h>
+#include <qrcode.h>
 #include <time.h>
 #include "web.h"
 #include "types.h"
@@ -28,14 +30,18 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, /*clock=*/14, /
 ESP8266WebServer server(80);
 
 const char *HOSTNAME = "jade";
-const char *FW_VERSION = "2.1";
+const char *FW_VERSION = "2.2";
 const char *TZ_BERLIN = "CET-1CEST,M3.5.0,M10.5.0/3";
-const unsigned long DSL_EVERY = 10UL * 60000, WX_EVERY = 10UL * 60000, QUOTE_EVERY = 2UL * 60000, DEP_EVERY = 60000, WASTE_EVERY = 3UL * 3600000, RETRY = 60000;
+const unsigned long DSL_EVERY = 10UL * 60000, WX_EVERY = 10UL * 60000, QUOTE_EVERY = 2UL * 60000, DEP_EVERY = 60000, WASTE_EVERY = 3UL * 3600000,
+                    NET_EVERY = 30000, NEWS_EVERY = 15UL * 60000, RETRY = 60000;
+const char *NEWS_URL = "https://www.tagesschau.de/ausland/index~rss2.xml";  // world news, editorial order
+const int NEWS_N = 3;
 const int MAX_STOPS = 3;
 
-enum { P_DSL, P_NOW, P_DAYS, P_RAIN, P_DEP, P_WASTE, P_DAX, P_NDQ, P_COUNT };
-const char *const PAGE_KEY[P_COUNT] = {"dsl", "now", "days", "rain", "dep", "waste", "dax", "ndq"};
-const char *const PAGE_NAME[P_COUNT] = {"DSL-Leitung", "Wetter aktuell", "3-Tage-Vorhersage", "Regen", "Abfahrten", "Müllabfuhr", "DAX", "NASDAQ Composite"};
+enum { P_DSL, P_NET, P_NOW, P_DAYS, P_RAIN, P_DEP, P_WASTE, P_NEWS1, P_NEWS2, P_NEWS3, P_DAX, P_NDQ, P_QR, P_COUNT };
+const char *const PAGE_KEY[P_COUNT] = {"dsl", "net", "now", "days", "rain", "dep", "waste", "news1", "news2", "news3", "dax", "ndq", "qr"};
+const char *const PAGE_NAME[P_COUNT] = {"DSL-Leitung", "Internet", "Wetter aktuell", "3-Tage-Vorhersage", "Regen", "Abfahrten",
+                                        "Müllabfuhr", "Nachricht 1", "Nachricht 2", "Nachricht 3", "DAX", "NASDAQ Composite", "QR-Code für Einstellungen"};
 const int WASTE_N = 3;
 const char *const WASTE_TYPE[WASTE_N] = {"grey", "wertstoff", "blue"};  // AWB Köln bin types
 const char *const WASTE_NAME[WASTE_N] = {"Restmüll", "Gelbe Tonne", "Altpapier"};
@@ -43,8 +49,8 @@ const char *const WDAY[7] = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
 
 // ---------------- configuration ----------------
 struct Config {
-  bool pages[P_COUNT] = {true, true, true, true, true, true, true, true};
-  uint16_t pageSec = 5;
+  bool pages[P_COUNT] = {true, true, true, true, true, true, true, true, true, true, true, true, true};
+  uint8_t secs[P_COUNT];            // display time per page in seconds, 2..60
   uint8_t contrast = 200;
   String place = "Köln";
   float lat = 50.941, lon = 6.958;  // Köln, city centre (change in the web interface)
@@ -81,6 +87,7 @@ void stopsToJson(JsonArray a) {
 
 void loadConfig() {
   File f = LittleFS.open("/config.json", "r");
+  for (int i = 0; i < P_COUNT; i++) cfg.secs[i] = 7;
   if (!f) return;
   JsonDocument d;
   DeserializationError e = deserializeJson(d, f);
@@ -93,7 +100,8 @@ void loadConfig() {
     cfg.pages[P_NOW] = d["showTemp"] | true;
     cfg.pages[P_DAX] = d["showDax"] | true;
   }
-  cfg.pageSec = constrain((int)(d["pageSec"] | 5), 2, 60);
+  int oldSec = constrain((int)(d["pageSec"] | 7), 2, 60);  // one value for all pages before 2.2
+  for (int i = 0; i < P_COUNT; i++) cfg.secs[i] = constrain((int)(d["secs"][PAGE_KEY[i]] | oldSec), 2, 60);
   cfg.contrast = d["contrast"] | cfg.contrast;
   cfg.place = d["place"] | cfg.place.c_str();
   cfg.lat = d["lat"] | cfg.lat;
@@ -112,7 +120,8 @@ void loadConfig() {
 void saveConfig() {
   JsonDocument d;
   for (int i = 0; i < P_COUNT; i++) d["pages"][PAGE_KEY[i]] = cfg.pages[i];
-  d["pageSec"] = cfg.pageSec; d["contrast"] = cfg.contrast;
+  for (int i = 0; i < P_COUNT; i++) d["secs"][PAGE_KEY[i]] = cfg.secs[i];
+  d["contrast"] = cfg.contrast;
   d["place"] = cfg.place; d["lat"] = cfg.lat; d["lon"] = cfg.lon; d["router"] = cfg.router;
   stopsToJson(d["stops"].to<JsonArray>());
   d["night"] = cfg.night; d["nightFrom"] = cfg.nightFrom; d["nightTo"] = cfg.nightTo;
@@ -150,6 +159,17 @@ Departures deps[MAX_STOPS];
 struct { bool has = false; unsigned long okMs = 0; String err; long day[WASTE_N][2]; } waste;
 unsigned long nextWaste = 0;
 
+// internet connection: latency (TCP handshake to 1.1.1.1) and FRITZ!Box connection state
+struct {
+  bool has = false; unsigned long okMs = 0; String err;
+  int ms = -1; uint8_t n = 0; uint16_t hist[40];  // latency history, oldest first
+  bool online = true; time_t since = 0;           // since: start of the current connection (or of the outage)
+  time_t lastOut = 0; long lastOutSecs = -1;      // last outage seen by JADE itself, with duration (-1 unknown)
+} net;
+
+struct { bool has = false; unsigned long okMs = 0; String err; String title[NEWS_N], time[NEWS_N]; uint8_t n = 0; } news;
+
+unsigned long nextNet = 0, nextNews = 0;
 unsigned long nextDsl = 0, nextWx = 0, nextQuote[2] = {0, 0}, nextDep[MAX_STOPS] = {0, 0, 0};
 
 long xmlLong(const String &s, const char *tag) {
@@ -158,21 +178,120 @@ long xmlLong(const String &s, const char *tag) {
   return i < 0 ? -1 : s.substring(i + open.length()).toInt();
 }
 
-bool fetchDsl() {
+// FRITZ!Box UPnP (IGD) call without login. Returns the response body, or "" with err set.
+String soap(const char *control, const char *service, const char *action, String &err) {
   WiFiClient c;
   HTTPClient h;
   String host = cfg.router.length() ? cfg.router : WiFi.gatewayIP().toString();
   h.setTimeout(5000);
-  if (!h.begin(c, "http://" + host + ":49000/igdupnp/control/WANCommonIFC1")) { dsl.err = "Adresse ungültig"; return false; }
+  if (!h.begin(c, "http://" + host + ":49000/igdupnp/control/" + control)) { err = "Adresse ungültig"; return ""; }
   h.addHeader("Content-Type", "text/xml; charset=\"utf-8\"");
-  h.addHeader("SoapAction", "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1#GetCommonLinkProperties");
-  int code = h.POST(F("<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
-                      "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body>"
-                      "<u:GetCommonLinkProperties xmlns:u=\"urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1\"/>"
-                      "</s:Body></s:Envelope>"));
-  if (code != 200) { dsl.err = "HTTP " + String(code); h.end(); return false; }
+  h.addHeader("SoapAction", String(service) + "#" + action);
+  int code = h.POST(String(F("<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"http://schemas.xmlsoap.org/soap/envelope/\" "
+                             "s:encodingStyle=\"http://schemas.xmlsoap.org/soap/encoding/\"><s:Body><u:")) +
+                    action + " xmlns:u=\"" + service + "\"/></s:Body></s:Envelope>");
+  if (code != 200) { err = "HTTP " + String(code); h.end(); return ""; }
   String r = h.getString();
   h.end();
+  return r;
+}
+
+// Latency: time of a TCP handshake to Cloudflare's 1.1.1.1 (one round trip, WLAN included); best of three.
+int measureLatency() {
+  int best = -1;
+  for (int k = 0; k < 3; k++) {
+    WiFiClient c;
+    c.setTimeout(1500);
+    unsigned long t0 = micros();
+    if (c.connect(IPAddress(1, 1, 1, 1), 80)) {
+      int ms = (micros() - t0 + 500) / 1000;
+      if (best < 0 || ms < best) best = ms;
+    }
+    c.stop();
+    yield();
+  }
+  return best;
+}
+
+bool fetchNet() {
+  int ms = measureLatency();
+  net.ms = ms;
+  if (ms >= 0) {
+    if (net.n == 40) { memmove(net.hist, net.hist + 1, 39 * sizeof net.hist[0]); net.n--; }
+    net.hist[net.n++] = ms;
+  }
+  String err, r = soap("WANIPConn1", "urn:schemas-upnp-org:service:WANIPConnection:1", "GetStatusInfo", err);
+  if (!r.length()) { net.err = err; net.has = ms >= 0; if (net.has) net.okMs = millis(); return false; }
+  bool online = r.indexOf("<NewConnectionStatus>Connected<") >= 0;
+  long up = xmlLong(r, "NewUptime");
+  time_t now = clockValid() ? time(nullptr) : 0;
+  if (now) {
+    if (online && up >= 0) {
+      time_t since = now - up;
+      // a new connection start means an interruption; remember when it began if JADE saw the outage
+      if (!net.online) { net.lastOut = net.since; net.lastOutSecs = since - net.since; }
+      else if (net.since && since > net.since + 120) { net.lastOut = since; net.lastOutSecs = -1; }
+      net.since = since;
+    } else if (!online && net.online) net.since = now;  // outage starts now
+  }
+  net.online = online;
+  net.has = true; net.okMs = millis(); net.err = "";
+  return true;
+}
+
+// Top world news: tagesschau "Ausland" RSS, read as a stream; stops after the first NEWS_N items.
+void typographyToLatin1(String &t) {  // the OLED fonts only cover Latin-1
+  const char *const from[] = {"„", "“", "”", "‚", "‘", "’", "–", "—", "…", "\xC2\xA0", "&quot;", "&amp;", "&apos;", "&#39;", "&lt;", "&gt;"};
+  const char *const to[] = {"\"", "\"", "\"", "'", "'", "'", "-", "-", "...", " ", "\"", "&", "'", "'", "<", ">"};
+  for (unsigned k = 0; k < sizeof from / sizeof from[0]; k++) t.replace(from[k], to[k]);
+  t.trim();
+}
+
+bool fetchNews() {
+  std::unique_ptr<BearSSL::WiFiClientSecure> c(tlsClient());
+  HTTPClient h;
+  h.useHTTP10(true);
+  h.setTimeout(10000);
+  h.setUserAgent("JADE/2 (+https://github.com/AndiCologne/JADE)");
+  if (!h.begin(*c, NEWS_URL)) { news.err = "Adresse ungültig"; return false; }
+  int code = h.GET();
+  if (code != 200) { news.err = "HTTP " + String(code); h.end(); return false; }
+  WiFiClient *st = h.getStreamPtr();
+  String title[NEWS_N], tm[NEWS_N], tag, buf;
+  int n = 0, capture = 0;  // 1 = title, 2 = pubDate
+  bool inItem = false, inTag = false;
+  unsigned long deadline = millis() + 15000;
+  uint8_t b[128];
+  while (n < NEWS_N && (long)(millis() - deadline) < 0 && (st->connected() || st->available())) {
+    int len = st->available();
+    if (len <= 0) { delay(2); continue; }
+    len = st->read(b, min(len, (int)sizeof b));
+    for (int i = 0; i < len && n < NEWS_N; i++) {
+      char ch = b[i];
+      if (inTag) {
+        if (ch == '>') {
+          inTag = false;
+          if (tag == "item") inItem = true;
+          else if (tag == "/item") { if (inItem && title[n].length()) n++; inItem = false; }
+          else if (inItem && tag == "title") { capture = 1; buf = ""; }
+          else if (inItem && tag == "pubDate") { capture = 2; buf = ""; }
+          else if (tag == "/title" && capture == 1) { title[n] = buf; capture = 0; }
+          else if (tag == "/pubDate" && capture == 2) { int k = buf.indexOf(':'); if (k >= 2) tm[n] = buf.substring(k - 2, k + 3); capture = 0; }
+        } else if (tag.length() < 12) tag += ch;
+      } else if (ch == '<') { inTag = true; tag = ""; }
+      else if (capture && buf.length() < 240) buf += ch;
+    }
+  }
+  h.end();
+  if (n == 0) { news.err = "Keine Meldungen"; return false; }
+  for (int k = 0; k < n; k++) { typographyToLatin1(title[k]); news.title[k] = title[k]; news.time[k] = tm[k]; }
+  news.n = n; news.has = true; news.okMs = millis(); news.err = "";
+  return true;
+}
+
+bool fetchDsl() {
+  String r = soap("WANCommonIFC1", "urn:schemas-upnp-org:service:WANCommonInterfaceConfig:1", "GetCommonLinkProperties", dsl.err);
+  if (!r.length()) return false;
   long down = xmlLong(r, "NewLayer1DownstreamMaxBitRate"), up = xmlLong(r, "NewLayer1UpstreamMaxBitRate");
   if (down <= 0 || up <= 0) { dsl.err = "keine Werte"; return false; }
   dsl.down = down / 1e6; dsl.up = up / 1e6; dsl.has = true; dsl.okMs = millis(); dsl.err = "";
@@ -719,6 +838,148 @@ void pageWaste() {
   }
 }
 
+// "Heute 04:46", "Gestern 22:10", "Fr 27.11."
+String whenText(time_t t) {
+  struct tm l = *localtime(&t);
+  long d = daysFromCivil(l.tm_year + 1900, l.tm_mon + 1, l.tm_mday), diff = today() - d;
+  if (diff == 0) return "Heute " + hhmm(t);
+  if (diff == 1) return "Gestern " + hhmm(t);
+  return String(WDAY[l.tm_wday]) + " " + l.tm_mday + "." + (l.tm_mon + 1) + ".";
+}
+
+String spanText(long secs) {  // "3:48 Std." or "2 Tagen"
+  if (secs < 86400) return duration(secs) + " Std.";
+  long d = secs / 86400;
+  return String(d) + (d == 1 ? " Tag" : " Tagen");
+}
+
+void labelValue(int base, const char *label, const String &value) {
+  oled.setFont(u8g2_font_helvR08_tf);
+  oled.drawUTF8(0, base, label);
+  oled.setFont(u8g2_font_helvB08_tf);
+  textRight(value, 128, base);
+}
+
+void pageNet() {
+  header("Internet");
+  if (!net.has) return noData(net.err);
+  if (!net.online) {
+    oled.setFont(u8g2_font_helvB18_tf);
+    oled.drawUTF8(0, 38, "Offline");
+    labelValue(56, "seit", net.since ? hhmm(net.since) + " Uhr" : String("?"));
+    return;
+  }
+  oled.setFont(u8g2_font_helvB18_tf);
+  String v = net.ms >= 0 ? String(net.ms) : String("–");
+  oled.drawUTF8(0, 34, v.c_str());
+  int w = oled.getUTF8Width(v.c_str());
+  oled.setFont(u8g2_font_helvR08_tf);
+  oled.drawUTF8(w + 3, 34, "ms");
+  // latency history as bars, right of the value
+  if (net.n > 1) {  // last 30 measurements (15 minutes), one bar per 2 px, scale from 0
+    int first = net.n > 30 ? net.n - 30 : 0, y1 = 34, hgt = 20;
+    uint16_t hi = 30;
+    for (int i = first; i < net.n; i++) hi = max(hi, net.hist[i]);
+    for (int i = first; i < net.n; i++) {
+      int x = 127 - (net.n - 1 - i) * 2;
+      int bh = max(1, (int)net.hist[i] * hgt / hi);
+      oled.drawVLine(x, y1 - bh + 1, bh);
+    }
+  }
+  if (clockValid() && net.since) {
+    time_t out = net.lastOut ? net.lastOut : net.since;
+    labelValue(51, "Letzter Ausfall", whenText(out));
+    labelValue(63, "Online seit", spanText(time(nullptr) - net.since));
+  }
+}
+
+// word wrap into at most maxLines lines of width w; returns false if the text did not fit
+bool wrap(const String &text, int w, int maxLines, String *lines, int &count) {
+  count = 0;
+  String line, word;
+  for (unsigned i = 0; i <= text.length(); i++) {
+    char ch = i < text.length() ? text[i] : ' ';
+    if (ch != ' ') { word += ch; continue; }
+    if (!word.length()) continue;
+    String t = line.length() ? line + " " + word : word;
+    if (oled.getUTF8Width(t.c_str()) <= w) line = t;
+    else {
+      if (count == maxLines - 1 || !line.length()) {  // last line: cut with "..."
+        if (count < maxLines && line.length()) {
+          while (line.length() && oled.getUTF8Width((line + " ...").c_str()) > w) {  // drop words until it fits
+            int sp = line.lastIndexOf(' ');
+            line = sp > 0 ? line.substring(0, sp) : String("");
+          }
+          lines[count++] = line + " ...";
+        }
+        return false;
+      }
+      lines[count++] = line;
+      line = word;
+    }
+    word = "";
+  }
+  if (line.length() && count < maxLines) lines[count++] = line;
+  return true;
+}
+
+void pageNews(int k) {
+  oled.setFont(u8g2_font_helvB08_tf);
+  oled.drawUTF8(0, 9, "Welt");
+  oled.setFont(u8g2_font_helvR08_tf);
+  String right = String(k + 1) + "/" + NEWS_N + (k < news.n && news.time[k].length() ? "  " + news.time[k] : String(""));
+  textRight(right, 128, 9);
+  if (!news.has || k >= news.n) return noData(news.err);
+  // Fill the space below the header: the largest font in which the whole headline fits (crox, a narrow sans
+  // with five sizes; tested against the full feed), extra height spread as line spacing, block centred.
+  static const uint8_t *const FONTS[] = {u8g2_font_crox5h_tf, u8g2_font_crox4h_tf, u8g2_font_crox3h_tf,
+                                         u8g2_font_crox2h_tf, u8g2_font_crox1h_tf};
+  const int NF = sizeof FONTS / sizeof FONTS[0], TOP = 13, BOTTOM = 64;  // text area below the header
+  String lines[6];
+  int n = 0, asc = 0, desc = 0, lh = 0;
+  for (int f = 0; f < NF; f++) {
+    oled.setFont(FONTS[f]);
+    asc = oled.getAscent(); desc = oled.getDescent();  // descent is negative
+    lh = asc - desc + 2;                                // 2 px: room for umlaut dots
+    int maxLines = min(6, (BOTTOM - TOP + 2) / lh);
+    if (maxLines < 1) continue;
+    if (wrap(news.title[k], 128, maxLines, lines, n) || f == NF - 1) break;  // smallest font: cut with "..."
+  }
+  int block = (n - 1) * lh + asc - desc, spare = BOTTOM - TOP - block;
+  if (n > 1 && spare > 0) { int add = min(spare / (n - 1), lh / 3); lh += add; spare -= add * (n - 1); }
+  int y = TOP + max(0, spare / 2) + asc;
+  for (int i = 0; i < n; i++, y += lh) oled.drawUTF8(0, y, lines[i].c_str());
+}
+
+// QR code with the URL of this settings page (IP address, works on every phone)
+QRCode qr;
+String qrUrl;
+uint8_t qrBuf[128];  // qrcode_getBufferSize(2) = 79 bytes
+void makeQr() {
+  qrUrl = "http://" + WiFi.localIP().toString() + "/";
+  qrcode_initText(&qr, qrBuf, 2, ECC_LOW, qrUrl.c_str());
+}
+
+void pageQr() {
+  if (!qrUrl.length()) makeQr();
+  const int scale = 2, quiet = 3, size = qr.size * scale + 2 * quiet;  // 25 modules -> 56 px
+  int y0 = (64 - size) / 2;
+  oled.drawBox(0, y0, size, size);  // light background: phone cameras expect dark modules on light
+  oled.setDrawColor(0);
+  for (int y = 0; y < qr.size; y++)
+    for (int x = 0; x < qr.size; x++)
+      if (qrcode_getModule(&qr, x, y)) oled.drawBox(quiet + x * scale, y0 + quiet + y * scale, scale, scale);
+  oled.setDrawColor(1);
+  int x = size + 4;
+  oled.setFont(u8g2_font_helvB08_tf);
+  oled.drawUTF8(x, 12, "Einstellungen");
+  oled.setFont(u8g2_font_helvR08_tf);
+  oled.drawUTF8(x, 27, "QR scannen");
+  oled.drawUTF8(x, 38, "oder öffnen:");
+  oled.drawUTF8(x, 52, "jade.local");
+  oled.drawUTF8(x, 63, WiFi.localIP().toString().c_str());
+}
+
 void sparkline(const Quote &q, int x0, int y0, int w, int h) {
   if (q.n < 2) return;
   float lo = q.prev, hi = q.prev;
@@ -761,7 +1022,10 @@ void drawPage(int i) {
     case P_NOW: pageNow(); break;
     case P_DAYS: pageDays(); break;
     case P_RAIN: pageRain(); break;
+    case P_NET: pageNet(); break;
     case P_DEP: pageDep(); break;
+    case P_NEWS1: case P_NEWS2: case P_NEWS3: pageNews(i - P_NEWS1); break;
+    case P_QR: pageQr(); break;
     case P_WASTE: pageWaste(); break;
     case P_DAX: pageQuote(quotes[0]); break;
     case P_NDQ: pageQuote(quotes[1]); break;
@@ -832,7 +1096,10 @@ String ago(unsigned long okMs) {
 void pageSummary(int i, String &value, String &status, bool &error) {
   bool has; unsigned long okMs; String err;
   if (i == P_DSL) { has = dsl.has; okMs = dsl.okMs; err = dsl.err; }
-  else if (i <= P_RAIN) { has = wx.has; okMs = wx.okMs; err = wx.err; }
+  else if (i == P_NET) { has = net.has; okMs = net.okMs; err = net.err; }
+  else if (i == P_QR) { status = "http://" + WiFi.localIP().toString(); error = false; value = ""; return; }
+  else if (i >= P_NEWS1 && i <= P_NEWS3) { has = news.has && i - P_NEWS1 < news.n; okMs = news.okMs; err = news.err; }
+  else if (i == P_NOW || i == P_DAYS || i == P_RAIN) { has = wx.has; okMs = wx.okMs; err = wx.err; }
   else if (i == P_DEP) {
     if (cfg.nStops == 0) { status = "Keine Haltestelle eingerichtet"; error = false; value = ""; return; }
     has = false; okMs = millis();
@@ -852,6 +1119,18 @@ void pageSummary(int i, String &value, String &status, bool &error) {
   if (!has) return;
   switch (i) {
     case P_DSL: value = fmtNum(dsl.down, 1, false) + " ↓  " + fmtNum(dsl.up, 1, false) + " ↑ Mbit/s"; break;
+    case P_NET:
+      if (!net.online) { value = "Offline seit " + (net.since ? hhmm(net.since) : String("?")); break; }
+      value = (net.ms >= 0 ? String(net.ms) + " ms" : String("Latenz unbekannt"));
+      if (clockValid() && net.since)
+        value += "  ·  letzter Ausfall " + whenText(net.lastOut ? net.lastOut : net.since) +
+                 (net.lastOutSecs >= 0 ? " (" + spanText(net.lastOutSecs) + ")" : String(""));
+      break;
+    case P_NEWS1: case P_NEWS2: case P_NEWS3: {
+      int k = i - P_NEWS1;
+      value = (news.time[k].length() ? news.time[k] + "  " : String("")) + news.title[k];
+      break;
+    }
     case P_NOW: value = fmtNum(wx.temp, 1, false) + " °C, " + weatherText(wx.code); break;
     case P_DAYS:
       for (int d = 0; d < 3; d++) {
@@ -893,10 +1172,10 @@ void sendState() {
     String v, s; bool e;
     pageSummary(i, v, s, e);
     JsonObject p = pages.add<JsonObject>();
-    p["k"] = PAGE_KEY[i]; p["n"] = PAGE_NAME[i]; p["on"] = cfg.pages[i]; p["v"] = v; p["s"] = s; p["e"] = e;
+    p["k"] = PAGE_KEY[i]; p["n"] = PAGE_NAME[i]; p["on"] = cfg.pages[i]; p["t"] = cfg.secs[i]; p["v"] = v; p["s"] = s; p["e"] = e;
   }
   JsonObject c = d["cfg"].to<JsonObject>();
-  c["sec"] = cfg.pageSec; c["br"] = cfg.contrast; c["place"] = cfg.place;
+  c["br"] = cfg.contrast; c["place"] = cfg.place;
   c["lat"] = String(cfg.lat, 4); c["lon"] = String(cfg.lon, 4); c["router"] = cfg.router;
   stopsToJson(c["stops"].to<JsonArray>());
   c["dt"] = cfg.depTitle; c["ws"] = cfg.wStreet; c["wn"] = cfg.wNo; c["wa"] = cfg.wAdd; c["wl"] = cfg.wLabel;
@@ -917,8 +1196,11 @@ void handleConfig() {
   for (int i = 0; i < P_COUNT; i++) {
     String k = String("p_") + PAGE_KEY[i];
     if (server.hasArg(k)) cfg.pages[i] = server.arg(k) == "1";
+    String t = String("t_") + PAGE_KEY[i];
+    if (server.hasArg(t)) cfg.secs[i] = constrain(server.arg(t).toInt(), 2, 60);
   }
-  if (server.hasArg("sec")) cfg.pageSec = constrain(server.arg("sec").toInt(), 2, 60);
+  if (server.hasArg("sec"))  // all pages at once
+    for (int i = 0; i < P_COUNT; i++) cfg.secs[i] = constrain(server.arg("sec").toInt(), 2, 60);
   if (server.hasArg("br")) cfg.contrast = constrain(server.arg("br").toInt(), 0, 255);
   if (server.hasArg("nt")) cfg.night = server.arg("nt") == "1";
   if (server.hasArg("nf")) cfg.nightFrom = constrain(server.arg("nf").toInt(), 0, 23);
@@ -952,7 +1234,7 @@ void handleConfig() {
   if (server.hasArg("router")) { cfg.router = server.arg("router"); cfg.router.trim(); }
   saveConfig();
   if (cfg.lat != oldLat || cfg.lon != oldLon) { wx.has = false; nextWx = millis(); }
-  if (cfg.router != oldRouter) { dsl.has = false; nextDsl = millis(); }
+  if (cfg.router != oldRouter) { dsl.has = false; nextDsl = millis(); net.since = 0; nextNet = millis(); }
   if (wasteChanged) { waste.has = false; waste.err = ""; nextWaste = millis(); }
   if (stopsChanged)
     for (int k = 0; k < MAX_STOPS; k++) { deps[k] = Departures(); nextDep[k] = millis(); }
@@ -1046,6 +1328,7 @@ void setup() {
   String ip = WiFi.localIP().toString();
   Serial.println("WLAN verbunden, IP " + ip + ", http://jade.local");
   message("WLAN verbunden", "Einstellungen im Browser:", "jade.local", ip.c_str());
+  makeQr();
   delay(3000);
 }
 
@@ -1055,6 +1338,9 @@ bool needWeather() { return cfg.pages[P_NOW] || cfg.pages[P_DAYS] || cfg.pages[P
 // at most one network request per pass, so the display and web page stay responsive
 void fetchOne() {
   if (WiFi.status() != WL_CONNECTED) return;
+  if (cfg.pages[P_NET] && due(nextNet)) { nextNet = millis() + (fetchNet() ? NET_EVERY : RETRY); return; }
+  bool wantNews = cfg.pages[P_NEWS1] || cfg.pages[P_NEWS2] || cfg.pages[P_NEWS3];
+  if (wantNews && due(nextNews)) { nextNews = millis() + (fetchNews() ? NEWS_EVERY : 5 * RETRY); return; }
   if (cfg.pages[P_DSL] && due(nextDsl)) { nextDsl = millis() + (fetchDsl() ? DSL_EVERY : RETRY); return; }
   if (needWeather() && due(nextWx)) { nextWx = millis() + (fetchWeather() ? WX_EVERY : RETRY); return; }
   if (cfg.pages[P_DEP])
@@ -1065,7 +1351,13 @@ void fetchOne() {
     if (cfg.pages[P_DAX + i] && due(nextQuote[i])) { nextQuote[i] = millis() + (fetchQuote(quotes[i]) ? QUOTE_EVERY : RETRY); return; }
 }
 
-bool pageOn(int p) { return cfg.pages[p] && (p != P_DEP || cfg.nStops > 0) && (p != P_WASTE || cfg.wStreet.length()); }
+bool pageOn(int p) {
+  if (!cfg.pages[p]) return false;
+  if (p == P_DEP) return cfg.nStops > 0;
+  if (p == P_WASTE) return cfg.wStreet.length() > 0;
+  if (p >= P_NEWS1 && p <= P_NEWS3) return !news.has || p - P_NEWS1 < news.n;  // skip pages without a headline
+  return true;
+}
 
 int nextPage(int cur) {
   for (int k = 1; k <= P_COUNT; k++) {
@@ -1083,7 +1375,7 @@ void loop() {
   static int cur = -1;
   static unsigned long shownAt = 0, lastDraw = 0;
 
-  if (cur < 0 || millis() - shownAt >= cfg.pageSec * 1000UL || !pageOn(cur)) {
+  if (cur < 0 || millis() - shownAt >= cfg.secs[cur] * 1000UL || !pageOn(cur)) {
     int nx = nextPage(cur < 0 ? P_COUNT - 1 : cur);
     if (cur < 0 || nx == cur) { oled.clearBuffer(); drawPage(nx); oled.sendBuffer(); }
     else slideTo(nx);
