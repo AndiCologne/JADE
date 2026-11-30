@@ -6,7 +6,7 @@ JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zo
 
 ## Was JADE anzeigt
 
-![Alle sechs Seiten](docs/bilder/display-uebersicht.png)
+![Die Seiten von JADE](docs/bilder/display-uebersicht.png)
 
 | Seite | Inhalt | Quelle |
 |---|---|---|
@@ -191,7 +191,7 @@ curl -d 'p_ndq=0&t_dep=12' http://jade.local/api/config
 - **HTTPS ohne Zertifikatsprüfung:** Für die Kursabfrage prüft der ESP8266 das Zertifikat nicht, weil er keinen Zertifikatsspeicher hat. Es werden nur öffentliche Kurse gelesen, keine Daten gesendet.
 - **Latenz:** JADE misst die Zeit für einen TCP-Verbindungsaufbau zu `1.1.1.1` (Cloudflare), das entspricht einem Ping. Die WLAN-Strecke zur FRITZ!Box ist mitgemessen, der Wert liegt deshalb ein paar Millisekunden über dem, was ein per Kabel angeschlossener Rechner sieht.
 - **Letzter Ausfall:** Die FRITZ!Box meldet ohne Passwort, seit wann die aktuelle Internetverbindung besteht. Der Beginn dieser Verbindung gilt als Ende des letzten Ausfalls. Erlebt JADE einen Ausfall selbst mit, kennt es auch dessen Dauer. Auch eine nächtliche Zwangstrennung durch den Anbieter zählt als Ausfall.
-- **Nachrichten:** die ersten drei Meldungen aus dem RSS-Feed „Ausland“ der tagesschau, in der Reihenfolge der Redaktion. Gezeigt wird nur die Überschrift, immer in der größten Schrift, mit der sie vollständig auf das Display passt (crox, fünf Größen), mit etwas mehr Zeilenabstand, damit die Fläche ausgefüllt ist.
+- **Nachrichten:** die ersten drei Meldungen aus dem RSS-Feed „Ausland“ der tagesschau, in der Reihenfolge der Redaktion. Gezeigt wird nur die Überschrift, immer in der größten Schrift, mit der sie vollständig auf das Display passt (crox, fünf Größen), mit etwas mehr Zeilenabstand, damit die Fläche ausgefüllt ist. Weil crox an der Stelle der Umlaute kyrillische Buchstaben hat, zeichnet JADE Umlaute und Akzente (ä, é, ñ …) selbst über den Grundbuchstaben.
 - **Abfahrten:** Transitous ist ein gemeinschaftlich betriebener, offener Dienst. Die Echtzeitdaten kommen aus DELFI, dem bundesweiten Fahrplan-Datenpool. Sie decken ganz Deutschland ab, nicht nur Köln.
 - **Uhrzeit:** kommt per NTP aus dem Internet, mit automatischer Sommerzeit.
 

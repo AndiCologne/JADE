@@ -30,7 +30,7 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, /*clock=*/14, /
 ESP8266WebServer server(80);
 
 const char *HOSTNAME = "jade";
-const char *FW_VERSION = "2.2";
+const char *FW_VERSION = "2.3";
 const char *TZ_BERLIN = "CET-1CEST,M3.5.0,M10.5.0/3";
 const unsigned long DSL_EVERY = 10UL * 60000, WX_EVERY = 10UL * 60000, QUOTE_EVERY = 2UL * 60000, DEP_EVERY = 60000, WASTE_EVERY = 3UL * 3600000,
                     NET_EVERY = 30000, NEWS_EVERY = 15UL * 60000, RETRY = 60000;
@@ -894,7 +894,8 @@ void pageNet() {
 }
 
 // word wrap into at most maxLines lines of width w; returns false if the text did not fit
-bool wrap(const String &text, int w, int maxLines, String *lines, int &count) {
+bool wrap(const String &text, int w, int maxLines, String *lines, int &count, int (*width)(const String &) = nullptr) {
+  auto W = [&](const String &t) { return width ? width(t) : (int)oled.getUTF8Width(t.c_str()); };
   count = 0;
   String line, word;
   for (unsigned i = 0; i <= text.length(); i++) {
@@ -902,11 +903,11 @@ bool wrap(const String &text, int w, int maxLines, String *lines, int &count) {
     if (ch != ' ') { word += ch; continue; }
     if (!word.length()) continue;
     String t = line.length() ? line + " " + word : word;
-    if (oled.getUTF8Width(t.c_str()) <= w) line = t;
+    if (W(t) <= w) line = t;
     else {
       if (count == maxLines - 1 || !line.length()) {  // last line: cut with "..."
         if (count < maxLines && line.length()) {
-          while (line.length() && oled.getUTF8Width((line + " ...").c_str()) > w) {  // drop words until it fits
+          while (line.length() && W(line + " ...") > w) {  // drop words until it fits
             int sp = line.lastIndexOf(' ');
             line = sp > 0 ? line.substring(0, sp) : String("");
           }
@@ -923,6 +924,92 @@ bool wrap(const String &text, int w, int maxLines, String *lines, int &count) {
   return true;
 }
 
+// The crox fonts hold Cyrillic (cp1251) where Latin-1 has its accented letters, so headlines are drawn letter by
+// letter: an accented letter is its base letter plus a small mark drawn here (umlaut dots, accents, tilde, ...).
+static const char LAT_BASE[2][33] = {"AAAAAA?CEEEEIIIIDNOOOOOxOUUUUY??", "aaaaaa?ceeeeiiiidnooooo:ouuuuy?y"};
+static const char LAT_MARK[2][33] = {"gactur zgacugacu tgactu /gacua  ", "gactur zgacugacu tgactu /gacua u"};
+static const uint8_t SAFE_HIGH[] = {0xA0, 0xA7, 0xA9, 0xAB, 0xAD, 0xAE, 0xB0, 0xB1, 0xB5, 0xB6, 0xB7, 0xBB};  // same in cp1251
+
+void drawMark(char m, int x0, int x1, int y, int top, int bot, int d) {
+  if (m == 'u') {  // two dots
+    int l = x0 + d, r = x1 - 2 * d + 1;
+    if (r - l < 2 * d) { l = x0 - d; r = x1 + 1; }  // narrow letter (i): dots beside it
+    oled.drawBox(l, bot - d + 1, d, d);
+    oled.drawBox(r, bot - d + 1, d, d);
+    return;
+  }
+  if (m == '/') {  // slashed O
+    for (int o = 0; o < d; o++) oled.drawLine(x0 + o, y, x1 + o, top - 1);
+    return;
+  }
+  const char *pat;  // rows of a small bitmap, '|' separated, scaled by d
+  switch (m) {
+    case 'a': pat = ".#|#."; break;    // acute
+    case 'g': pat = "#.|.#"; break;    // grave
+    case 'c': pat = ".#.|#.#"; break;  // circumflex
+    case 't': pat = ".#.#|#.#."; break;  // tilde
+    case 'r': pat = ".#.|#.#|.#."; break;  // ring
+    case 'z': pat = ".#|#."; break;    // cedilla, below the baseline
+    default: return;
+  }
+  int pw = strchr(pat, '|') - pat, ph = 1;
+  for (const char *c = pat; *c; c++) ph += *c == '|';
+  int lx = x0 + (x1 - x0 + 1 - pw * d) / 2, ty = m == 'z' ? y + 1 : bot - ph * d + 1;
+  for (int i = 0, row = 0, col = 0; pat[i]; i++) {
+    if (pat[i] == '|') { row++; col = 0; continue; }
+    if (pat[i] == '#') oled.drawBox(lx + col * d, ty + row * d, d, d);
+    col++;
+  }
+}
+
+// draws (or with draw=false only measures) UTF-8 text in the current crox font; xh = its x-height
+int croxText(int x, int y, const String &s, int xh, bool draw) {
+  u8g2_t *u = oled.getU8g2();
+  int asc = oled.getAscent(), d = asc >= 14 ? 2 : 1, x0 = x;
+  for (unsigned i = 0; i < s.length();) {
+    uint16_t cp = (uint8_t)s[i++];
+    if (cp >= 0xC0 && cp < 0xE0 && i < s.length()) cp = ((cp & 0x1F) << 6) | ((uint8_t)s[i++] & 0x3F);
+    else if (cp >= 0x80) {  // beyond Latin-1 (or broken UTF-8)
+      while (i < s.length() && ((uint8_t)s[i] & 0xC0) == 0x80) i++;
+      cp = '?';
+    }
+    char base[3] = {(char)cp, 0, 0}, mark = ' ';
+    if (cp >= 0xC0 && cp <= 0xFF) {
+      int lo = cp >= 0xE0, k = (cp - 0xC0) & 31;
+      mark = LAT_MARK[lo][k];
+      switch (cp) {
+        case 0xC6: strcpy(base, "AE"); break;
+        case 0xE6: strcpy(base, "ae"); break;
+        case 0xDE: strcpy(base, "Th"); break;
+        case 0xFE: strcpy(base, "th"); break;
+        case 0xDF: strcpy(base, "ss"); break;
+        default: base[0] = LAT_BASE[lo][k];
+      }
+    } else if (cp >= 0x80 && !memchr(SAFE_HIGH, cp, sizeof SAFE_HIGH)) base[0] = '?';
+    for (char *b = base; *b; b++) {
+      uint8_t g = *b;
+      int dx = u8g2_GetGlyphWidth(u, g);  // also sets the glyph's x offset and ink width
+      if (draw) {
+        int gx0 = x + u->glyph_x_offset, gx1 = gx0 + u->font_decode.glyph_width - 1;
+        oled.drawGlyph(x, y, g);
+        if (b == base && mark != ' ') {
+          bool low = g >= 'a' && g <= 'z';
+          int top = y - (low ? xh : asc), bot = top - 1 - (low ? d : 1);
+          if (g == 'i') {  // drop the i's own dot under the mark
+            oled.setDrawColor(0);
+            oled.drawBox(gx0, y - asc, gx1 - gx0 + 1, asc - xh);
+            oled.setDrawColor(1);
+          }
+          drawMark(mark, gx0, gx1, y, top, bot, d);
+        }
+      }
+      x += dx;
+    }
+  }
+  return x - x0;
+}
+int croxWidth(const String &s) { return croxText(0, 0, s, 0, false); }
+
 void pageNews(int k) {
   oled.setFont(u8g2_font_helvB08_tf);
   oled.drawUTF8(0, 9, "Welt");
@@ -934,21 +1021,23 @@ void pageNews(int k) {
   // with five sizes; tested against the full feed), extra height spread as line spacing, block centred.
   static const uint8_t *const FONTS[] = {u8g2_font_crox5h_tf, u8g2_font_crox4h_tf, u8g2_font_crox3h_tf,
                                          u8g2_font_crox2h_tf, u8g2_font_crox1h_tf};
+  static const uint8_t XH[] = {12, 10, 9, 7, 6};  // x-heights, for placing accents
   const int NF = sizeof FONTS / sizeof FONTS[0], TOP = 13, BOTTOM = 64;  // text area below the header
   String lines[6];
-  int n = 0, asc = 0, desc = 0, lh = 0;
+  int n = 0, asc = 0, desc = 0, lh = 0, xh = 0;
   for (int f = 0; f < NF; f++) {
+    xh = XH[f];
     oled.setFont(FONTS[f]);
     asc = oled.getAscent(); desc = oled.getDescent();  // descent is negative
     lh = asc - desc + 2;                                // 2 px: room for umlaut dots
     int maxLines = min(6, (BOTTOM - TOP + 2) / lh);
     if (maxLines < 1) continue;
-    if (wrap(news.title[k], 128, maxLines, lines, n) || f == NF - 1) break;  // smallest font: cut with "..."
+    if (wrap(news.title[k], 128, maxLines, lines, n, croxWidth) || f == NF - 1) break;  // smallest font: cut with "..."
   }
   int block = (n - 1) * lh + asc - desc, spare = BOTTOM - TOP - block;
   if (n > 1 && spare > 0) { int add = min(spare / (n - 1), lh / 3); lh += add; spare -= add * (n - 1); }
   int y = TOP + max(0, spare / 2) + asc;
-  for (int i = 0; i < n; i++, y += lh) oled.drawUTF8(0, y, lines[i].c_str());
+  for (int i = 0; i < n; i++, y += lh) croxText(0, y, lines[i], xh, true);
 }
 
 // QR code with the URL of this settings page (IP address, works on every phone)
