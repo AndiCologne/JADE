@@ -79,6 +79,15 @@ font-size:14px;font-weight:600;line-height:22px;text-align:center}
 select.f{-webkit-appearance:none;appearance:none;border:0;background:none;color:var(--sec);font:inherit;letter-spacing:inherit;
 outline:none;padding:0;text-align:right;text-align-last:right;flex:none;width:auto;cursor:pointer}
 select.f option{color:initial}
+.grip{flex:none;width:30px;height:36px;margin:-4px -8px -4px -4px;display:flex;align-items:center;justify-content:center;
+color:var(--ter);cursor:grab;touch-action:none;-webkit-user-select:none;user-select:none}
+#pages .row{transition:transform .22s cubic-bezier(.25,.8,.35,1);background:var(--cell)}
+#pages .row.lift{transition:none;z-index:2;box-shadow:0 10px 28px rgba(0,0,0,.2);border-radius:10px}
+#pages .row.lift::before,#pages .row.lift+.row::before{border-color:transparent}
+#pages.drag{-webkit-user-select:none;user-select:none}
+#pages .t>span{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+@media (prefers-color-scheme:dark){#pages .row.lift{background:#2c2c2e}}
+#pages.drag .grip{cursor:grabbing}
 .hide{display:none}
 .btn:active{background:var(--fill2)}
 :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
@@ -100,7 +109,7 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
 
 <h2>Seiten</h2>
 <div class="group" id="pages"></div>
-<p class="foot">Das Display zeigt die eingeschalteten Seiten nacheinander. Daneben wählst du, wie lange die Seite stehen bleibt (2 bis 10 Sekunden).</p>
+<p class="foot">Das Display zeigt die eingeschalteten Seiten in dieser Reihenfolge. Daneben wählst du, wie lange die Seite stehen bleibt (2 bis 10 Sekunden). Zum Umsortieren eine Seite am Griff ≡ ziehen.</p>
 
 <h2>Helligkeit</h2>
 <div class="group">
@@ -182,11 +191,15 @@ function signal(r){return (r>-60?'Ausgezeichnet':r>-70?'Gut':r>-80?'Mittel':'Sch
 function uptime(s){const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60);
   return d?d+(d==1?' Tag ':' Tagen ')+h+' Std.':h?h+' Std. '+m+' Min.':m+' Min.'}
 
+const GRIP='<span class="grip" role="button" tabindex="0"><svg width="18" height="12" viewBox="0 0 18 12" aria-hidden="true"><path d="M1 1h16M1 6h16M1 11h16" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span>';
 function build(){
   const g=$('#pages');
   st.pages.forEach((p,i)=>{
-    const l=document.createElement('div');l.className='row';
-    l.innerHTML='<span class="t"><span></span><small></small></span><select class="secs"></select><input type="checkbox" class="sw">';
+    const l=document.createElement('div');l.className='row';l.dataset.k=p.k;
+    l.innerHTML='<span class="t"><span></span><small></small></span><select class="secs"></select><input type="checkbox" class="sw">'+GRIP;
+    const gr=l.querySelector('.grip');gr.setAttribute('aria-label',p.n+' verschieben');
+    gr.onkeydown=ev=>{const d=ev.key==='ArrowUp'?-1:ev.key==='ArrowDown'?1:0;if(!d)return;ev.preventDefault();
+      const s=d<0?l.previousElementSibling:l.nextElementSibling;if(!s)return;g.insertBefore(l,d<0?s:s.nextSibling);gr.focus();saveOrder()};
     l.querySelector('.t>span').textContent=p.n;
     const sw=l.querySelector('.sw');sw.setAttribute('aria-label',p.n+' anzeigen');
     sw.onchange=()=>save({['p_'+p.k]:sw.checked?1:0},sw.checked?p.n+' eingeschaltet':p.n+' ausgeschaltet');
@@ -198,14 +211,55 @@ function build(){
   built=true;
 }
 
+// ---- reorder pages by dragging the grip (iOS edit mode): the row follows the finger, the others make room
+let drag=null;
+function saveOrder(){save({order:[...$('#pages').children].map(r=>r.dataset.k).join(',')},'Reihenfolge gespeichert')}
+function dragTo(){
+  const d=drag,dy=d.lastY+scrollY-d.y0,c=d.tops[d.idx]+dy+d.h/2;  // centre of the dragged row
+  let to=d.idx;
+  d.rows.forEach((r,i)=>{const m=d.tops[i]+r.offsetHeight/2;if(i>d.idx&&c>m)to=i;if(i<d.idx&&c<m&&i<to)to=i});
+  d.row.style.transform='translateY('+dy+'px) scale(1.02)';
+  d.rows.forEach((r,i)=>{if(r===d.row)return;
+    const s=d.idx<to&&i>d.idx&&i<=to?-d.h:to<d.idx&&i>=to&&i<d.idx?d.h:0;r.style.transform=s?'translateY('+s+'px)':''});
+  d.to=to;
+}
+$('#pages').addEventListener('pointerdown',ev=>{
+  const gr=ev.target.closest('.grip');if(!gr||drag)return;
+  ev.preventDefault();try{gr.setPointerCapture(ev.pointerId)}catch(e){}
+  const g=$('#pages'),row=gr.closest('.row'),rows=[...g.children];
+  drag={row,rows,idx:rows.indexOf(row),to:rows.indexOf(row),h:row.offsetHeight,tops:rows.map(r=>r.offsetTop),y0:ev.clientY+scrollY,lastY:ev.clientY,
+    timer:setInterval(()=>{const e=drag.lastY,m=70;const v=e<m?-8:e>innerHeight-m?8:0;if(v){scrollBy(0,v);dragTo()}},16)};
+  g.classList.add('drag');row.classList.add('lift');
+  if(navigator.vibrate)navigator.vibrate(8);
+});
+$('#pages').addEventListener('pointermove',ev=>{if(!drag)return;drag.lastY=ev.clientY;dragTo()});
+function drop(){
+  if(!drag)return;
+  const d=drag,g=$('#pages');drag=null;clearInterval(d.timer);
+  const was=d.row.getBoundingClientRect().top;  // where the finger left the row
+  d.rows.forEach(r=>{r.style.transition='none';r.style.transform=''});  // the others already sit in their new slots
+  if(d.to!==d.idx)g.insertBefore(d.row,d.to>d.idx?d.rows[d.to].nextSibling:d.rows[d.to]);
+  d.row.style.transform='translateY('+(was-d.row.getBoundingClientRect().top)+'px) scale(1.02)';
+  d.row.offsetHeight;  // apply before animating
+  d.rows.forEach(r=>r.style.transition='');
+  d.row.style.transform='';  // glide into the slot
+  setTimeout(()=>{d.row.classList.remove('lift');g.classList.remove('drag')},220);
+  if(d.to!==d.idx)saveOrder();
+}
+$('#pages').addEventListener('pointerup',drop);
+$('#pages').addEventListener('pointercancel',drop);
+
 function render(){
   if(!built)build();
-  const rows=$('#pages').children;
+  const g=$('#pages');
   st.pages.forEach((p,i)=>{
-    const sm=rows[i].querySelector('small'),sw=rows[i].querySelector('.sw');
+    const row=g.querySelector('[data-k="'+p.k+'"]');
+    if(!row)return;
+    if(!drag&&g.children[i]!==row)g.insertBefore(row,g.children[i]);  // order changed elsewhere
+    const sm=row.querySelector('small'),sw=row.querySelector('.sw');
     sm.textContent=p.e?p.s:(p.v||p.s);sm.className=p.e?'err':'';sm.title=p.s;
     if(document.activeElement!==sw)sw.checked=p.on;
-    const tn=rows[i].querySelector('.secs');
+    const tn=row.querySelector('.secs');
     if(document.activeElement!==tn){if(![...tn.options].some(o=>o.value==p.t))tn.add(new Option(p.t+' s',p.t));tn.value=p.t}
   });
   setVal('#place',st.cfg.place);setVal('#router',st.cfg.router);

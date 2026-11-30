@@ -1,6 +1,6 @@
 # JADE – Just another DevicE
 
-JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zoll-OLED. Es zeigt im Wechsel deine DSL-Geschwindigkeit, Latenz und letzten Ausfall des Internetanschlusses, das Wetter, eine Regenwarnung, die nächsten Abfahrten von Bus und Bahn, die Müllabfuhr-Termine (Köln), die drei wichtigsten Nachrichten aus aller Welt sowie die Kurse von DAX und NASDAQ an. Eingestellt wird alles über eine Weboberfläche im Stil der iOS-Einstellungen, direkt vom iPhone oder Mac aus.
+JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zoll-OLED. Es zeigt im Wechsel Uhrzeit und Datum, deine DSL-Geschwindigkeit, Latenz und letzten Ausfall des Internetanschlusses, das Wetter, eine Regenwarnung, Sonnenauf- und -untergang, die nächsten Abfahrten von Bus und Bahn, die Müllabfuhr-Termine (Köln), die drei wichtigsten Nachrichten aus aller Welt sowie die Kurse von DAX und NASDAQ an. Eingestellt wird alles über eine Weboberfläche im Stil der iOS-Einstellungen, direkt vom iPhone oder Mac aus.
 
 ![JADE in Aktion](docs/bilder/jade-animation.gif)
 
@@ -10,11 +10,13 @@ JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zo
 
 | Seite | Inhalt | Quelle |
 |---|---|---|
+| **Uhrzeit und Datum** | Große Uhr mit Sekunden, Wochentag, Datum, Kalenderwoche | Zeitserver (NTP) |
 | **DSL-Leitung** | Synchronisierte Leitungsgeschwindigkeit im Down- und Upload | FRITZ!Box (UPnP, ohne Passwort) |
 | **Internet** | Latenz in Millisekunden mit Verlauf der letzten 15 Minuten, letzter Ausfall, Dauer der aktuellen Verbindung | FRITZ!Box (UPnP) und eigene Messung |
 | **Wetter aktuell** | Temperatur, Wettersymbol, Beschreibung, Tageshöchst- und Tiefstwert | [Open-Meteo](https://open-meteo.com) |
 | **3-Tage-Vorhersage** | Heute und die nächsten zwei Tage mit Symbol, Höchst- und Tiefstwert, Regenwahrscheinlichkeit | Open-Meteo |
 | **Regen** | „Regen erwartet in 5:11 Std.“ oder, wenn es schon regnet, wann er aufhört | Open-Meteo, 15-Minuten-Raster für 24 Stunden |
+| **Sonne** | Sonnenauf- und -untergang am Wetter-Standort, Tagbogen mit dem aktuellen Sonnenstand, verbleibende Helligkeit; nach Sonnenuntergang die Zeiten für morgen | Eigene Berechnung, ohne Internet |
 | **Abfahrten** | Bis zu drei Linien an deinen Haltestellen, jeweils in einer Richtung: nächste und übernächste Abfahrt als Uhrzeit, mit Verspätung, ausgefallene Fahrten werden ausgelassen | [Transitous](https://transitous.org) (offene Fahrplandaten mit Echtzeit) |
 | **Müllabfuhr** | Nächster Termin für Restmüll, Gelbe Tonne und Altpapier; „Morgen“ und „Heute“ werden hervorgehoben | Abfallkalender der [AWB Köln](https://www.awbkoeln.de) (nur Köln) |
 | **Nachricht 1–3** | Die drei Top-Meldungen aus dem Ausland, jede auf einer eigenen Seite | [tagesschau.de](https://www.tagesschau.de/ausland), RSS |
@@ -22,7 +24,7 @@ JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zo
 | **NASDAQ Composite** | wie DAX | Yahoo Finance |
 | **QR-Code** | Code zum Abscannen, öffnet die Weboberfläche auf dem Handy | – |
 
-Die Seiten wechseln automatisch mit einer weichen Schiebe-Animation. Jede Seite lässt sich einzeln ein- und ausschalten und hat eine eigene Anzeigedauer.
+Die Seiten wechseln automatisch mit einer weichen Schiebe-Animation. Jede Seite lässt sich einzeln ein- und ausschalten, hat eine eigene Anzeigedauer, und die Reihenfolge ist frei wählbar.
 
 **Nachtmodus:** Von 22 bis 6 Uhr wird das Display stark gedimmt, auf Wunsch auch ganz ausgeschaltet. Zeitraum und Nachthelligkeit sind einstellbar.
 
@@ -34,6 +36,7 @@ Erreichbar unter **http://jade.local** (oder über die IP-Adresse, die das Displ
 
 - **Live-Ansicht** des Displays, wird jede Sekunde aktualisiert
 - **Seiten** ein- und ausschalten, jede mit eigener **Anzeigedauer** (Auswahl 2 bis 10 Sekunden, über die Schnittstelle bis 60)
+- **Reihenfolge** der Seiten per Drag & Drop am Griff ≡ ändern, wie in iOS (mit der Tastatur: Griff fokussieren, Pfeil hoch oder runter)
 - **Helligkeit** des Displays
 - **Nachtmodus**: Zeitraum, Nachthelligkeit oder ganz aus
 - **Abfahrten**: Haltestelle suchen, dann Linie und Richtung antippen; optional ein kurzes Logo wie „KVB“ statt der Überschrift
@@ -159,8 +162,9 @@ JADE/
 ## Technische Details
 
 - **Flüssige Animation:** Beide Seiten werden je einmal in den Bildspeicher gezeichnet. Für die Animation werden nur noch Spalten verschoben (12 Bilder, Ease-out), das kostet kaum Rechenzeit. Der I²C-Bus läuft mit 400 kHz.
-- **Schriften:** Helvetica aus der U8g2-Bibliothek, angelehnt an die iOS-Widgets. Die Wettersymbole sind im Stil der SF Symbols gezeichnet.
-- **Speicher:** Etwa 29 KB RAM bleiben im Betrieb frei. HTTPS-Abrufe nutzen 1-KB-Puffer statt der üblichen 16 KB (TLS Max Fragment Length, das Yahoo und Transitous unterstützen). Mit den großen Puffern lief der Speicher voll, sobald gleichzeitig mDNS-Pakete ankamen.
+- **Schriften:** Helvetica aus der U8g2-Bibliothek, angelehnt an die iOS-Widgets. Die große Uhr nutzt Logisoso. Die Wettersymbole sind im Stil der SF Symbols gezeichnet.
+- **Sonnenzeiten:** werden auf dem Gerät aus Datum und Koordinaten des Wetter-Standorts berechnet (Sonnenaufgangsgleichung mit Lichtbrechung am Horizont), auf etwa eine Minute genau.
+- **Speicher:** Etwa 24 KB RAM bleiben im Betrieb frei. HTTPS-Abrufe nutzen 1-KB-Puffer statt der üblichen 16 KB (TLS Max Fragment Length, das Yahoo und Transitous unterstützen). Mit den großen Puffern lief der Speicher voll, sobald gleichzeitig mDNS-Pakete ankamen.
 - **Nachtdimmung:** Der Kontrast-Wert allein dimmt ein SSD1306 nur wenig. Für niedrige Stufen senkt JADE zusätzlich Pre-Charge und VCOMH, dadurch wird das Panel deutlich dunkler.
 - **Updates per WLAN:** ArduinoOTA, abgesichert mit dem Passwort aus `secrets.h`.
 
@@ -174,9 +178,9 @@ JADE/
 | `/screen` | GET | Aktueller Bildschirminhalt als 1024 Byte (SSD1306-Bildspeicher) |
 | `/wifi` | POST | WLAN-Zugang löschen und neu starten |
 
-Seitenschlüssel: `dsl`, `net`, `now`, `days`, `rain`, `dep`, `waste`, `news1`, `news2`, `news3`, `dax`, `ndq`, `qr`.
+Seitenschlüssel: `clock`, `dsl`, `net`, `now`, `days`, `rain`, `sun`, `dep`, `waste`, `news1`, `news2`, `news3`, `dax`, `ndq`, `qr`.
 
-Felder für `/api/config`: `p_<Seite>` (`1` oder `0`, Seite ein/aus), `t_<Seite>` (Anzeigedauer 2–60 Sekunden), `sec` (setzt die Anzeigedauer aller Seiten), `br` (0–255), `place`, `lat`, `lon`, `router`, `nt` (Nachtmodus `1`/`0`), `nf` und `ne` (Beginn und Ende, volle Stunde 0–23), `nb` (Nachthelligkeit 0–255), `noff` (nachts aus `1`/`0`), `dt` (Logo-Text, max. 8 Zeichen, leer = „Abfahrten“), `ws`, `wn`, `wa`, `wl` (Müllabfuhr: AWB-Straßencode, Hausnummer, Zusatz, Anzeigetext), `stops` (JSON-Liste mit bis zu drei Einträgen `{"id": Bahnsteig-ID bei Transitous, "line": "18", "name": "Anzeigename", "to": "Richtung"}`).
+Felder für `/api/config`: `p_<Seite>` (`1` oder `0`, Seite ein/aus), `t_<Seite>` (Anzeigedauer 2–60 Sekunden), `sec` (setzt die Anzeigedauer aller Seiten), `order` (Reihenfolge als Kommaliste der Seiten, z. B. `clock,dsl,net,…`; fehlende Seiten behalten ihren Standardplatz), `br` (0–255), `place`, `lat`, `lon`, `router`, `nt` (Nachtmodus `1`/`0`), `nf` und `ne` (Beginn und Ende, volle Stunde 0–23), `nb` (Nachthelligkeit 0–255), `noff` (nachts aus `1`/`0`), `dt` (Logo-Text, max. 8 Zeichen, leer = „Abfahrten“), `ws`, `wn`, `wa`, `wl` (Müllabfuhr: AWB-Straßencode, Hausnummer, Zusatz, Anzeigetext), `stops` (JSON-Liste mit bis zu drei Einträgen `{"id": Bahnsteig-ID bei Transitous, "line": "18", "name": "Anzeigename", "to": "Richtung"}`).
 
 Beispiel: NASDAQ ausschalten und die Abfahrten 12 Sekunden lang zeigen:
 

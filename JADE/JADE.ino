@@ -30,7 +30,7 @@ U8G2_SSD1306_128X64_NONAME_F_HW_I2C oled(U8G2_R0, U8X8_PIN_NONE, /*clock=*/14, /
 ESP8266WebServer server(80);
 
 const char *HOSTNAME = "jade";
-const char *FW_VERSION = "2.3";
+const char *FW_VERSION = "2.4";
 const char *TZ_BERLIN = "CET-1CEST,M3.5.0,M10.5.0/3";
 const unsigned long DSL_EVERY = 10UL * 60000, WX_EVERY = 10UL * 60000, QUOTE_EVERY = 2UL * 60000, DEP_EVERY = 60000, WASTE_EVERY = 3UL * 3600000,
                     NET_EVERY = 30000, NEWS_EVERY = 15UL * 60000, RETRY = 60000;
@@ -38,18 +38,26 @@ const char *NEWS_URL = "https://www.tagesschau.de/ausland/index~rss2.xml";  // w
 const int NEWS_N = 3;
 const int MAX_STOPS = 3;
 
-enum { P_DSL, P_NET, P_NOW, P_DAYS, P_RAIN, P_DEP, P_WASTE, P_NEWS1, P_NEWS2, P_NEWS3, P_DAX, P_NDQ, P_QR, P_COUNT };
-const char *const PAGE_KEY[P_COUNT] = {"dsl", "net", "now", "days", "rain", "dep", "waste", "news1", "news2", "news3", "dax", "ndq", "qr"};
+// New pages go at the end of the enum so saved keys stay valid; the display order is cfg.order.
+enum { P_DSL, P_NET, P_NOW, P_DAYS, P_RAIN, P_DEP, P_WASTE, P_NEWS1, P_NEWS2, P_NEWS3, P_DAX, P_NDQ, P_QR, P_CLOCK, P_SUN, P_COUNT };
+const char *const PAGE_KEY[P_COUNT] = {"dsl", "net", "now", "days", "rain", "dep", "waste", "news1", "news2", "news3", "dax", "ndq", "qr",
+                                       "clock", "sun"};
 const char *const PAGE_NAME[P_COUNT] = {"DSL-Leitung", "Internet", "Wetter aktuell", "3-Tage-Vorhersage", "Regen", "Abfahrten",
-                                        "Müllabfuhr", "Nachricht 1", "Nachricht 2", "Nachricht 3", "DAX", "NASDAQ Composite", "QR-Code für Einstellungen"};
+                                        "Müllabfuhr", "Nachricht 1", "Nachricht 2", "Nachricht 3", "DAX", "NASDAQ Composite", "QR-Code für Einstellungen",
+                                        "Uhrzeit und Datum", "Sonne"};
+const uint8_t DEFAULT_ORDER[P_COUNT] = {P_CLOCK, P_DSL, P_NET, P_NOW, P_DAYS, P_RAIN, P_SUN, P_DEP, P_WASTE,
+                                        P_NEWS1, P_NEWS2, P_NEWS3, P_DAX, P_NDQ, P_QR};
 const int WASTE_N = 3;
 const char *const WASTE_TYPE[WASTE_N] = {"grey", "wertstoff", "blue"};  // AWB Köln bin types
 const char *const WASTE_NAME[WASTE_N] = {"Restmüll", "Gelbe Tonne", "Altpapier"};
 const char *const WDAY[7] = {"So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"};
+const char *const WDAY_LONG[7] = {"Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag"};
+const char *const MONTH[12] = {"Januar", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember"};
 
 // ---------------- configuration ----------------
 struct Config {
-  bool pages[P_COUNT] = {true, true, true, true, true, true, true, true, true, true, true, true, true};
+  bool pages[P_COUNT];               // all on by default (set in loadConfig)
+  uint8_t order[P_COUNT];            // display order, page indices
   uint8_t secs[P_COUNT];            // display time per page in seconds, 2..60
   uint8_t contrast = 200;
   String place = "Köln";
@@ -85,9 +93,40 @@ void stopsToJson(JsonArray a) {
   }
 }
 
+int pageByKey(const String &k) {
+  for (int i = 0; i < P_COUNT; i++) if (k == PAGE_KEY[i]) return i;
+  return -1;
+}
+
+// "clock,dsl,..." -> cfg.order; unknown keys are ignored, pages missing from the list keep their default place
+void setOrder(const String &keys) {
+  uint8_t out[P_COUNT];
+  bool used[P_COUNT] = {};
+  int n = 0;
+  for (int a = 0; a < (int)keys.length();) {
+    int b = keys.indexOf(',', a);
+    if (b < 0) b = keys.length();
+    String k = keys.substring(a, b);
+    k.trim();
+    int p = pageByKey(k);
+    if (p >= 0 && !used[p]) { out[n++] = p; used[p] = true; }
+    a = b + 1;
+  }
+  for (int i = 0; i < P_COUNT; i++) {  // pages added in a later firmware: insert after their default predecessor
+    int p = DEFAULT_ORDER[i];
+    if (used[p]) continue;
+    int at = 0;
+    if (i > 0)
+      for (int j = 0; j < n; j++) if (out[j] == DEFAULT_ORDER[i - 1]) at = j + 1;
+    for (int j = n; j > at; j--) out[j] = out[j - 1];
+    out[at] = p; n++; used[p] = true;
+  }
+  memcpy(cfg.order, out, sizeof out);
+}
+
 void loadConfig() {
   File f = LittleFS.open("/config.json", "r");
-  for (int i = 0; i < P_COUNT; i++) cfg.secs[i] = 7;
+  for (int i = 0; i < P_COUNT; i++) { cfg.secs[i] = 7; cfg.pages[i] = true; cfg.order[i] = DEFAULT_ORDER[i]; }
   if (!f) return;
   JsonDocument d;
   DeserializationError e = deserializeJson(d, f);
@@ -102,6 +141,11 @@ void loadConfig() {
   }
   int oldSec = constrain((int)(d["pageSec"] | 7), 2, 60);  // one value for all pages before 2.2
   for (int i = 0; i < P_COUNT; i++) cfg.secs[i] = constrain((int)(d["secs"][PAGE_KEY[i]] | oldSec), 2, 60);
+  if (d["order"].is<JsonArray>()) {
+    String keys;
+    for (JsonVariantConst k : d["order"].as<JsonArrayConst>()) keys += String(k.as<const char *>()) + ",";
+    setOrder(keys);
+  }
   cfg.contrast = d["contrast"] | cfg.contrast;
   cfg.place = d["place"] | cfg.place.c_str();
   cfg.lat = d["lat"] | cfg.lat;
@@ -121,6 +165,7 @@ void saveConfig() {
   JsonDocument d;
   for (int i = 0; i < P_COUNT; i++) d["pages"][PAGE_KEY[i]] = cfg.pages[i];
   for (int i = 0; i < P_COUNT; i++) d["secs"][PAGE_KEY[i]] = cfg.secs[i];
+  for (int i = 0; i < P_COUNT; i++) d["order"].add(PAGE_KEY[cfg.order[i]]);
   d["contrast"] = cfg.contrast;
   d["place"] = cfg.place; d["lat"] = cfg.lat; d["lon"] = cfg.lon; d["router"] = cfg.router;
   stopsToJson(d["stops"].to<JsonArray>());
@@ -1040,6 +1085,110 @@ void pageNews(int k) {
   for (int i = 0; i < n; i++, y += lh) croxText(0, y, lines[i], xh, true);
 }
 
+// ---- clock and sun ----
+int isoWeek(const struct tm &t) {
+  auto len = [](int y) { return (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0)) ? 366 : 365; };
+  int y = t.tm_year + 1900, thu = t.tm_yday - (t.tm_wday + 6) % 7 + 3;  // day of year of this week's Thursday
+  if (thu < 0) thu += len(y - 1);
+  else if (thu >= len(y)) thu -= len(y);
+  return thu / 7 + 1;
+}
+
+// Sunrise and sunset (Unix time) for a local date given as days since 1970, sunrise equation with refraction
+// (solar altitude -0.833 deg); about a minute off at most. Returns false on polar day or night.
+bool sunTimes(long day, float lat, float lon, time_t &rise, time_t &set) {
+  const double R = PI / 180;
+  double j = day - 10957 + 0.0008 - lon / 360.0;  // mean solar noon, days since J2000
+  double m = fmod(357.5291 + 0.98560028 * j, 360) * R;
+  double c = 1.9148 * sin(m) + 0.02 * sin(2 * m) + 0.0003 * sin(3 * m);
+  double l = fmod(m / R + c + 180 + 102.9372, 360) * R;
+  double transit = j + 0.0053 * sin(m) - 0.0069 * sin(2 * l);
+  double dec = asin(sin(l) * sin(23.4397 * R)), ph = lat * R;
+  double cw = (sin(-0.833 * R) - sin(ph) * sin(dec)) / (cos(ph) * cos(dec));
+  if (cw < -1 || cw > 1) return false;
+  double w = acos(cw) / R / 360;
+  rise = (time_t)llround((transit - w + 10957.5) * 86400);  // J2000 noon = 10957.5 days after 1970
+  set = (time_t)llround((transit + w + 10957.5) * 86400);
+  return true;
+}
+
+void pageClock() {
+  if (!clockValid()) {
+    oled.setFont(u8g2_font_helvB10_tf);
+    textCenter("Uhrzeit", 64, 30);
+    oled.setFont(u8g2_font_helvR08_tf);
+    textCenter("wird geladen …", 64, 46);
+    return;
+  }
+  time_t now = time(nullptr);
+  struct tm l = *localtime(&now);
+  char hm[6], ss[3];
+  strftime(hm, sizeof hm, "%H:%M", &l);
+  strftime(ss, sizeof ss, "%S", &l);
+  oled.setFont(u8g2_font_logisoso30_tn);
+  int w1 = oled.getStrWidth(hm);
+  oled.setFont(u8g2_font_helvB10_tf);
+  int w2 = oled.getStrWidth(ss), x = (128 - w1 - 3 - w2) / 2;
+  oled.setFont(u8g2_font_logisoso30_tn);
+  oled.drawStr(x, 32, hm);
+  oled.setFont(u8g2_font_helvB10_tf);
+  oled.drawStr(x + w1 + 3, 32, ss);  // seconds, small, on the baseline
+  String date = String(WDAY_LONG[l.tm_wday]) + ", " + l.tm_mday + ". " + MONTH[l.tm_mon];
+  if (oled.getUTF8Width(date.c_str()) > 128) date = String(WDAY[l.tm_wday]) + ", " + l.tm_mday + ". " + MONTH[l.tm_mon];
+  if (oled.getUTF8Width(date.c_str()) > 128) oled.setFont(u8g2_font_helvR10_tf);  // "Do, 30. September"
+  textCenter(date, 64, 49);
+  oled.setFont(u8g2_font_helvR08_tf);
+  textCenter(String(l.tm_year + 1900) + "  ·  Kalenderwoche " + isoWeek(l), 64, 63);
+}
+
+void triangle(int x, int top, bool up) {  // 9 x 5 px arrow head
+  if (up) oled.drawTriangle(x, top + 5, x + 9, top + 5, x + 4, top);
+  else oled.drawTriangle(x, top, x + 9, top, x + 4, top + 5);
+}
+
+void pageSun() {
+  header("Sonne");
+  time_t now = time(nullptr), rise, set;
+  if (!clockValid()) return noData("");
+  long d = today();
+  if (!sunTimes(d, cfg.lat, cfg.lon, rise, set)) return noData("Polartag oder -nacht");
+  bool tomorrow = now > set;  // after sunset: tomorrow's times
+  if (tomorrow && !sunTimes(d + 1, cfg.lat, cfg.lon, rise, set)) return noData("Polartag oder -nacht");
+  // day arc over the horizon, sun at its current position
+  const int cx = 64, hy = 38, rx = 50, ry = 22;
+  oled.drawHLine(0, hy, 128);
+  for (int a = 0; a <= 180; a += 6) {
+    float r = a * PI / 180;
+    oled.drawPixel(cx - lroundf(rx * cos(r)), hy - lroundf(ry * sin(r)));
+  }
+  if (!tomorrow && now >= rise) {
+    float f = float(now - rise) / float(set - rise), r = f * PI;
+    int sx = cx - lroundf(rx * cos(r)), sy = hy - lroundf(ry * sin(r));
+    oled.setDrawColor(0);
+    oled.drawDisc(sx, sy, 7);
+    oled.setDrawColor(1);
+    oled.drawDisc(sx, sy, 4);
+    for (int k = 0; k < 8; k++) {  // short rays
+      float q = k * PI / 4;
+      oled.drawPixel(sx + lroundf(6 * cos(q)), sy + lroundf(6 * sin(q)));
+    }
+    oled.drawHLine(0, hy, 128);  // keep the horizon on top of the cleared ring
+  }
+  oled.setFont(u8g2_font_helvB12_tf);
+  String r1 = hhmm(rise), s1 = hhmm(set);
+  triangle(0, 44, true);
+  oled.drawUTF8(12, 53, r1.c_str());
+  int ws = oled.getUTF8Width(s1.c_str());
+  oled.drawUTF8(128 - ws, 53, s1.c_str());
+  triangle(128 - ws - 12, 45, false);
+  oled.setFont(u8g2_font_helvR08_tf);
+  String foot;
+  if (tomorrow) foot = "Morgen " + duration(set - rise) + " Std. hell";
+  else if (now < rise) foot = "Heute " + duration(set - rise) + " Std. hell";
+  else foot = "Noch " + duration(set - now) + " Std. hell";
+  textCenter(foot, 64, 63);
+}
+
 // QR code with the URL of this settings page (IP address, works on every phone)
 QRCode qr;
 String qrUrl;
@@ -1115,6 +1264,8 @@ void drawPage(int i) {
     case P_DEP: pageDep(); break;
     case P_NEWS1: case P_NEWS2: case P_NEWS3: pageNews(i - P_NEWS1); break;
     case P_QR: pageQr(); break;
+    case P_CLOCK: pageClock(); break;
+    case P_SUN: pageSun(); break;
     case P_WASTE: pageWaste(); break;
     case P_DAX: pageQuote(quotes[0]); break;
     case P_NDQ: pageQuote(quotes[1]); break;
@@ -1187,6 +1338,21 @@ void pageSummary(int i, String &value, String &status, bool &error) {
   if (i == P_DSL) { has = dsl.has; okMs = dsl.okMs; err = dsl.err; }
   else if (i == P_NET) { has = net.has; okMs = net.okMs; err = net.err; }
   else if (i == P_QR) { status = "http://" + WiFi.localIP().toString(); error = false; value = ""; return; }
+  else if (i == P_CLOCK || i == P_SUN) {
+    error = false; value = "";
+    if (!clockValid()) { status = "Uhrzeit wird geladen …"; return; }
+    status = "";
+    time_t now = time(nullptr);
+    struct tm l = *localtime(&now);
+    if (i == P_CLOCK) {
+      value = String(WDAY_LONG[l.tm_wday]) + ", " + l.tm_mday + ". " + MONTH[l.tm_mon] + " " + (l.tm_year + 1900) + "  ·  KW " + isoWeek(l);
+      return;
+    }
+    time_t rise, set;
+    if (!sunTimes(today(), cfg.lat, cfg.lon, rise, set)) { value = "Kein Auf- oder Untergang heute"; return; }
+    value = "Aufgang " + hhmm(rise) + "  ·  Untergang " + hhmm(set) + "  ·  " + duration(set - rise) + " Std. hell";
+    return;
+  }
   else if (i >= P_NEWS1 && i <= P_NEWS3) { has = news.has && i - P_NEWS1 < news.n; okMs = news.okMs; err = news.err; }
   else if (i == P_NOW || i == P_DAYS || i == P_RAIN) { has = wx.has; okMs = wx.okMs; err = wx.err; }
   else if (i == P_DEP) {
@@ -1257,7 +1423,8 @@ void pageSummary(int i, String &value, String &status, bool &error) {
 void sendState() {
   JsonDocument d;
   JsonArray pages = d["pages"].to<JsonArray>();
-  for (int i = 0; i < P_COUNT; i++) {
+  for (int o = 0; o < P_COUNT; o++) {
+    int i = cfg.order[o];
     String v, s; bool e;
     pageSummary(i, v, s, e);
     JsonObject p = pages.add<JsonObject>();
@@ -1288,6 +1455,7 @@ void handleConfig() {
     String t = String("t_") + PAGE_KEY[i];
     if (server.hasArg(t)) cfg.secs[i] = constrain(server.arg(t).toInt(), 2, 60);
   }
+  if (server.hasArg("order")) setOrder(server.arg("order"));
   if (server.hasArg("sec"))  // all pages at once
     for (int i = 0; i < P_COUNT; i++) cfg.secs[i] = constrain(server.arg("sec").toInt(), 2, 60);
   if (server.hasArg("br")) cfg.contrast = constrain(server.arg("br").toInt(), 0, 255);
@@ -1448,12 +1616,15 @@ bool pageOn(int p) {
   return true;
 }
 
+// next page in display order; cur < 0 starts at the top
 int nextPage(int cur) {
+  int pos = -1;
+  for (int o = 0; o < P_COUNT; o++) if (cfg.order[o] == cur) pos = o;
   for (int k = 1; k <= P_COUNT; k++) {
-    int p = (cur + k + P_COUNT) % P_COUNT;
+    int p = cfg.order[(pos + k + P_COUNT) % P_COUNT];
     if (pageOn(p)) return p;
   }
-  return P_DSL;  // nothing enabled: show DSL
+  return P_CLOCK;  // nothing enabled: show the clock
 }
 
 void loop() {
@@ -1465,7 +1636,7 @@ void loop() {
   static unsigned long shownAt = 0, lastDraw = 0;
 
   if (cur < 0 || millis() - shownAt >= cfg.secs[cur] * 1000UL || !pageOn(cur)) {
-    int nx = nextPage(cur < 0 ? P_COUNT - 1 : cur);
+    int nx = nextPage(cur);
     if (cur < 0 || nx == cur) { oled.clearBuffer(); drawPage(nx); oled.sendBuffer(); }
     else slideTo(nx);
     cur = nx;
