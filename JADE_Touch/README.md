@@ -23,6 +23,7 @@ Beide Geräte können gleichzeitig im selben Netz laufen.
 
 - **Wischen** nach links blättert weiter, nach rechts zurück. Die Seite folgt dem Finger wie auf dem iPhone. Ein kurzer, schneller Wisch reicht auch.
 - **Vorlesen** (Taste unten rechts): liest die gezeigte Seite in ganzen Sätzen vor, zum Beispiel „In Köln sind es jetzt 6 Grad, bedeckt. Heute höchstens 6 und mindestens 2 Grad.“ Solange vorgelesen wird, bleibt die Seite stehen.
+- **Leuchte auf der Rückseite:** Während vorgelesen wird, leuchtet die RGB-LED hinten am Board sanft blau auf die Wand. Ihre Helligkeit folgt der Lautstärke der Stimme.
 - **Stumm:** Während die Stimme spricht, wird aus „Vorlesen“ die Taste „Stumm“. Ein Tipp beendet die Ansage.
 - **Automatisch vorlesen:** Ist der Schalter in der Weboberfläche an, liest JADE Touch jede neue Seite vor. Im Nachtmodus bleibt es still. Am Display schaltet ein **langer Druck** auf die Taste das automatische Vorlesen ein oder aus. Ist es an, ist das Lautsprecher-Symbol blau. „Stumm“ schaltet es ebenfalls ab.
 - Die **Punkte unten links** zeigen, auf welcher Seite du bist.
@@ -44,6 +45,7 @@ Die Variante FNK0104A (ohne Touch) zeigt die Seiten auch, kann aber nicht wische
 | Display (SPI) | MOSI 11, SCLK 12, MISO 13, CS 10, DC 46, Hintergrundlicht 45 |
 | Touch FT6336U (I²C `0x38`) | SDA 16, SCL 15, Reset 18 |
 | Audio ES8311 (I²C `0x18`, I²S) | MCLK 4, BCLK 5, WS 7, DOUT 8; Verstärker an GPIO 1 (LOW = an) |
+| RGB-LED (WS2812, Rückseite) | GPIO 42 |
 
 ## Installation
 

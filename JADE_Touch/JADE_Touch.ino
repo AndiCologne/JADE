@@ -902,11 +902,19 @@ void ttsRun(void *) {
       int32_t gain = vol * vol * 256 / 10000;  // perceived loudness is roughly quadratic
       const size_t BLK = 512;
       int16_t out[BLK];
+      float env = 0;  // LED on the back glows blue and follows the loudness of the voice
+      int lastLed = -1;
       for (size_t i = 0; i < n && !ttsStop; i += BLK) {
         size_t k = min(BLK, n - i);
-        for (size_t j = 0; j < k; j++) out[j] = (int16_t)constrain((s[i + j] * gain) >> 8, -32768, 32767);
+        int64_t sq = 0;
+        for (size_t j = 0; j < k; j++) { out[j] = (int16_t)constrain((s[i + j] * gain) >> 8, -32768, 32767); sq += (int32_t)s[i + j] * s[i + j]; }
+        float lvl = min(1.0f, sqrtf((float)sq / k) / 6000.0f);  // speech RMS, independent of the volume setting
+        env = lvl > env ? env + (lvl - env) * 0.6f : env + (lvl - env) * 0.12f;  // fast rise, slow fall
+        int v = 6 + (int)(env * 90);
+        if (v != lastLed) { rgbLedWrite(LED_PIN, v / 25, v / 2, v); lastLed = v; }
         i2s.write((uint8_t *)out, k * 2);
       }
+      rgbLedWrite(LED_PIN, 0, 0, 0);
       memset(out, 0, sizeof out);
       for (int z = 0; z < 8; z++) i2s.write((uint8_t *)out, sizeof out);  // flush the DMA buffers with silence
       digitalWrite(AMP_EN, HIGH);
