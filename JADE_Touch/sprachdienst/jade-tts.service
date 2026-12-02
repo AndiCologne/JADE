@@ -1,0 +1,13 @@
+[Unit]
+Description=JADE speech service (German TTS for JADE Touch)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=pi
+ExecStart=/home/pi/jade-tts/venv/bin/python /home/pi/jade-tts/jade_tts.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

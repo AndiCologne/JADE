@@ -4,3 +4,4 @@ build/
 *.map
 .DS_Store
 JADE/secrets.h
+JADE_Touch/secrets.h
