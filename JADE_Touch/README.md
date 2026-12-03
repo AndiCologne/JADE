@@ -13,6 +13,7 @@
 | Display | 128 × 64, einfarbig | 320 × 240, Farbe (ILI9341) |
 | Bedienung | nur über die Weboberfläche | zusätzlich **Wischen** zwischen den Seiten |
 | Ton | – | **Vorlesen** jeder Seite auf Knopfdruck oder automatisch, deutsche Neural-Stimme |
+| Standby | – | Display geht nach einigen Durchläufen aus; ein **Geräusch** (Mikrofon) oder eine Berührung weckt es |
 | Datenabruf | zwischen zwei Seiten, nacheinander | in einer eigenen Aufgabe auf dem zweiten Prozessorkern, das Display bleibt immer flüssig |
 | Grafikbibliothek | U8g2 | LovyanGFX (mit U8g2-Schriften) |
 | Adresse im Netz | `jade.local`, Hotspot „JADE-Setup“ | `jade-touch.local`, Hotspot „JADE-Touch-Setup“ |
@@ -28,9 +29,10 @@ Beide Geräte können gleichzeitig im selben Netz laufen.
 - **Automatisch vorlesen:** Ist der Schalter in der Weboberfläche an, liest JADE Touch jede neue Seite vor. Im Nachtmodus bleibt es still. Am Display schaltet ein **langer Druck** auf die Taste das automatische Vorlesen ein oder aus. Ist es an, ist das Lautsprecher-Symbol blau. „Stumm“ schaltet es ebenfalls ab.
 - Die **Punkte unten links** zeigen, auf welcher Seite du bist.
 - **Nachts** ist das Display gedimmt oder aus; eine Berührung macht es 30 Sekunden lang hell.
+- **Standby:** Nach einer einstellbaren Zahl von Durchläufen durch alle Seiten (1 bis 10) geht das Display aus. Wie lange es an bleibt, ergibt sich also aus den Anzeigezeiten der Seiten. Im Standby atmet die LED auf der Rückseite ruhig blau. Ein **Geräusch** oder eine **Berührung** weckt das Display, es beginnt dann wieder mit der ersten Seite. Die eigene Stimme beim Vorlesen weckt es nicht.
 - Ohne Berührung wechseln die Seiten wie beim Original von selbst.
 
-Das **Mikrofon** des Boards wird nicht benutzt; die Firmware liest keinen Ton ein.
+Das **Mikrofon** dient nur zum Aufwecken aus dem Standby. Die Firmware misst lediglich die Lautstärke (etwa alle 23 ms) und vergleicht sie mit der Weckschwelle; es wird nichts aufgezeichnet, gespeichert oder übertragen. Die Empfindlichkeit stellst du in der Weboberfläche ein (0 = Mikrofon aus, 1 = nur laute Geräusche, 10 = sehr empfindlich). Eine Live-Pegelanzeige mit Markierung der Schwelle hilft dabei. Ein ruhiger Raum liegt bei etwa −74 dB, Stufe 7 (Voreinstellung) weckt ab −51 dB.
 
 ## Hardware
 
@@ -44,7 +46,7 @@ Die Variante FNK0104A (ohne Touch) zeigt die Seiten auch, kann aber nicht wische
 |---|---|
 | Display (SPI) | MOSI 11, SCLK 12, MISO 13, CS 10, DC 46, Hintergrundlicht 45 |
 | Touch FT6336U (I²C `0x38`) | SDA 16, SCL 15, Reset 18 |
-| Audio ES8311 (I²C `0x18`, I²S) | MCLK 4, BCLK 5, WS 7, DOUT 8; Verstärker an GPIO 1 (LOW = an) |
+| Audio ES8311 (I²C `0x18`, I²S) | MCLK 4, BCLK 5, WS 7, DOUT 8, DIN 6 (Mikrofon); Verstärker an GPIO 1 (LOW = an) |
 | RGB-LED (WS2812, Rückseite) | GPIO 42 |
 
 ## Installation
@@ -157,8 +159,9 @@ Wie beim Original (`/`, `/api/state`, `/api/config`, `/wifi`), dazu:
 | `/screen` | GET | Aktueller Bildschirminhalt als PNG (320 × 240) |
 | `/screen?p=<Seite>` | GET | Eine bestimmte Seite als PNG, z. B. `?p=rain` |
 | `/api/speak` | POST | Aktuelle Seite vorlesen; mit `text=…` einen eigenen Text; während des Vorlesens: stoppen |
+| `/api/mic` | GET | Lautester Mikrofonpegel seit der letzten Abfrage in dB, Weckschwelle, Standby-Zustand (`{"l":-73,"t":-51,"s":1}`) |
 
-Zusätzliche Felder für `/api/config`: `tts` (Adresse des Sprachdienstes), `voice` (z. B. `de-DE-TanjaNeural`), `vol` (Lautstärke 0–100), `auto` (Seiten automatisch vorlesen, `1`/`0`).
+Zusätzliche Felder für `/api/config`: `tts` (Adresse des Sprachdienstes), `voice` (z. B. `de-DE-TanjaNeural`), `vol` (Lautstärke 0–100), `auto` (Seiten automatisch vorlesen, `1`/`0`), `sby` (Standby, `1`/`0`), `cyc` (Durchläufe bis Standby, 1–10), `sens` (Mikrofon-Empfindlichkeit 0–10).
 
 ```bash
 curl -d 'text=Der Kaffee ist fertig.' http://jade-touch.local/api/speak
@@ -171,6 +174,7 @@ curl -d 'text=Der Kaffee ist fertig.' http://jade-touch.local/api/speak
 - **Datenabruf:** Eine eigene FreeRTOS-Aufgabe auf Kern 0 holt die Daten, ein Mutex schützt sie beim Zeichnen. Touch und Animation laufen auf Kern 1 und bleiben so immer flüssig, auch während eines langsamen HTTPS-Abrufs.
 - **Touch:** Der FT6336U wird direkt per I²C abgefragt (Register `0x02` bis `0x06`). Für das Querformat gilt `x = 319 − y_roh`, `y = x_roh`.
 - **Ton:** I²S mit 44,1 kHz, MCLK = 256 × fs für den ES8311. Die Lautstärke wird in Software eingestellt. Der Verstärker ist nur während einer Ansage eingeschaltet, damit es dazwischen nicht rauscht.
+- **Mikrofon:** Derselbe I²S-Bus liest parallel den ADC des ES8311 (eigener Empfangskanal, eigene Aufgabe). Pro Block von 1024 Samples wird der Effektivwert ohne Gleichanteil berechnet und in dB umgerechnet. Während einer Ansage und 1,5 Sekunden danach wird der Pegel ignoriert.
 
 ## Lizenz
 

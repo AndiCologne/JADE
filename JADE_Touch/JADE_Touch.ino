@@ -47,6 +47,7 @@
 #define I2S_BCK  5
 #define I2S_WS   7
 #define I2S_DOUT 8
+#define I2S_DIN  6   // microphone (ES8311 ADC)
 #define AMP_EN   1   // LOW = amplifier on
 #define LED_PIN  42
 
@@ -144,6 +145,9 @@ struct Config {
   String voice = "de-DE-TanjaNeural";
   uint8_t vol = 70;                  // 0..100
   bool autoRead = false;             // read every page aloud when it appears
+  bool sby = true;                   // standby: display off after the pages were shown cfg.cycles times
+  uint8_t sens = 7;                  // microphone wake-up sensitivity 0 (off, touch only) .. 10
+  uint8_t cycles = 1;                // runs through all pages before standby, 1..10
 } cfg;
 
 void stopsFromJson(JsonArrayConst a) {
@@ -229,6 +233,9 @@ void loadConfig() {
   cfg.voice = d["voice"] | cfg.voice.c_str();
   cfg.vol = d["vol"] | cfg.vol;
   cfg.autoRead = d["autoRead"] | false;
+  cfg.sby = d["sby"] | cfg.sby;
+  cfg.sens = min(10, (int)(d["sens"] | (int)cfg.sens));
+  cfg.cycles = constrain((int)(d["cycles"] | (int)cfg.cycles), 1, 10);
 }
 
 void saveConfig() {
@@ -244,6 +251,7 @@ void saveConfig() {
   d["depTitle"] = cfg.depTitle;
   d["wStreet"] = cfg.wStreet; d["wNo"] = cfg.wNo; d["wAdd"] = cfg.wAdd; d["wLabel"] = cfg.wLabel;
   d["tts"] = cfg.tts; d["voice"] = cfg.voice; d["vol"] = cfg.vol; d["autoRead"] = cfg.autoRead;
+  d["sby"] = cfg.sby; d["sens"] = cfg.sens; d["cycles"] = cfg.cycles;
   String s;
   serializeJson(d, s);
   prefs.begin("jade", false);
@@ -846,6 +854,7 @@ String speechText(int p) {
 
 // ---------------- speech output ----------------
 volatile int ttsState = 0;        // 0 idle, 1 loading, 2 playing
+volatile unsigned long ttsEndAt = 0;  // when the speaker last fell silent (the microphone ignores its echo)
 volatile bool ttsStop = false;
 String ttsText, ttsUrl, ttsVoice;
 String toastText;
@@ -921,6 +930,7 @@ void ttsRun(void *) {
     } else toast("Ungültige Antwort");
   }
   free(buf);
+  ttsEndAt = millis();
   ttsState = 0;
   redrawNow = true;
   vTaskDelete(nullptr);
@@ -940,6 +950,26 @@ void speak(const String &text) {
 }
 
 void stopSpeech() { if (ttsState) ttsStop = true; }
+
+// ---------------- microphone: a noise wakes the display from standby ----------------
+volatile float micMax = -96;           // loudest block since the web interface last asked, dB full scale
+volatile unsigned long micLoudAt = 0;  // last time a noise crossed the wake threshold
+float micThreshold() { return -16.0f - 5.0f * cfg.sens; }  // sensitivity 1 = loud noises only (-21 dB) .. 10 = very quiet (-66 dB); a quiet room is about -74 dB
+
+void micTask(void *) {
+  static int16_t s[1024];  // about 23 ms
+  for (;;) {
+    size_t n = i2s.readBytes((char *)s, sizeof s) / 2;
+    if (!n) { delay(20); continue; }
+    int64_t sum = 0, sq = 0;
+    for (size_t i = 0; i < n; i++) { sum += s[i]; sq += (int32_t)s[i] * s[i]; }
+    float mean = (float)sum / n, var = (float)sq / n - mean * mean;  // without the DC offset
+    float db = 20 * log10f(sqrtf(max(var, 1.0f)) / 32768.0f);
+    if (db > micMax) micMax = db;
+    bool echo = ttsState || millis() - ttsEndAt < 1500;  // our own voice must not wake the display
+    if (!echo && cfg.sens && db > micThreshold()) micLoudAt = millis();
+  }
+}
 
 // ---------------- drawing helpers ----------------
 int sc(float v, float s) { return (int)lroundf(v * s); }
@@ -1524,10 +1554,12 @@ bool isNight() {
 
 unsigned long wakeUntil = 0;  // a touch lights the display for a while at night
 bool displayDark = false;
+bool asleep = false;          // standby: backlight off, the LED breathes, a noise or a touch wakes the display
 void applyBrightness(bool force) {
   static int last = -1;
-  bool night = isNight() && (long)(millis() - wakeUntil) >= 0;
-  int want = night ? (cfg.nightOff ? 0 : max(1, (int)cfg.nightBr)) : max(4, (int)cfg.contrast);
+  // with standby the display is only lit after a wake-up, so "off at night" then means: lit as if touched
+  bool night = isNight() && (long)(millis() - wakeUntil) >= 0 && !(cfg.sby && cfg.nightOff);
+  int want = asleep ? 0 : night ? (cfg.nightOff ? 0 : max(1, (int)cfg.nightBr)) : max(4, (int)cfg.contrast);
   displayDark = want == 0;
   if (!force && want == last) return;
   last = want;
@@ -1665,6 +1697,7 @@ void sendState() {
     c["dt"] = cfg.depTitle; c["ws"] = cfg.wStreet; c["wn"] = cfg.wNo; c["wa"] = cfg.wAdd; c["wl"] = cfg.wLabel;
     c["nt"] = cfg.night; c["nf"] = cfg.nightFrom; c["ne"] = cfg.nightTo; c["nb"] = cfg.nightBr; c["noff"] = cfg.nightOff;
     c["tts"] = cfg.tts; c["voice"] = cfg.voice; c["vol"] = cfg.vol; c["auto"] = cfg.autoRead;
+    c["sby"] = cfg.sby; c["sens"] = cfg.sens; c["cyc"] = cfg.cycles; c["thr"] = (int)lroundf(micThreshold());
     JsonArray vs = c["voices"].to<JsonArray>();
     for (int k = 0; k < VOICE_N; k++) { JsonObject v = vs.add<JsonObject>(); v["id"] = VOICE_ID[k]; v["n"] = VOICE_NAME[k]; }
   }
@@ -1672,6 +1705,7 @@ void sendState() {
   s["ver"] = FW_VERSION; s["ota"] = strlen(OTA_PASSWORD) > 0; s["night"] = isNight();
   s["ip"] = WiFi.localIP().toString(); s["gw"] = WiFi.gatewayIP().toString(); s["rssi"] = WiFi.RSSI();
   s["heap"] = ESP.getFreeHeap(); s["up"] = millis() / 1000; s["ssid"] = WiFi.SSID(); s["host"] = HOSTNAME; s["speaking"] = ttsState;
+  s["asleep"] = asleep;
   String out;
   serializeJson(d, out);
   server.sendHeader("Cache-Control", "no-store");
@@ -1723,6 +1757,9 @@ void handleConfig() {
     if (server.hasArg("voice")) cfg.voice = server.arg("voice").substring(0, 48);
     if (server.hasArg("vol")) cfg.vol = constrain(server.arg("vol").toInt(), 0, 100);
     if (server.hasArg("auto")) { cfg.autoRead = server.arg("auto") == "1"; if (!cfg.autoRead) stopSpeech(); }
+    if (server.hasArg("sby")) cfg.sby = server.arg("sby") == "1";
+    if (server.hasArg("sens")) cfg.sens = constrain(server.arg("sens").toInt(), 0, 10);
+    if (server.hasArg("cyc")) cfg.cycles = constrain(server.arg("cyc").toInt(), 1, 10);
     saveConfig();
     wxChanged = cfg.lat != oldLat || cfg.lon != oldLon;
     routerChanged = cfg.router != oldRouter;
@@ -1844,9 +1881,10 @@ void fetchTask(void *) {
 void setupAudio() {
   pinMode(AMP_EN, OUTPUT);
   digitalWrite(AMP_EN, HIGH);  // amplifier off until something is spoken
-  i2s.setPins(I2S_BCK, I2S_WS, I2S_DOUT, -1, I2S_MCK);  // no data input: the microphone stays off
+  i2s.setPins(I2S_BCK, I2S_WS, I2S_DOUT, I2S_DIN, I2S_MCK);
   if (!i2s.begin(I2S_MODE_STD, EXAMPLE_SAMPLE_RATE, I2S_DATA_BIT_WIDTH_16BIT, I2S_SLOT_MODE_MONO, I2S_STD_SLOT_LEFT)) Serial.println("I2S init failed");
   else if (es8311_codec_init() != ESP_OK) Serial.println("ES8311 init failed");
+  else xTaskCreatePinnedToCore(micTask, "mic", 4096, nullptr, 1, nullptr, 1);
 }
 
 // ---------------- main ----------------
@@ -1906,6 +1944,11 @@ void setup() {
   server.on("/api/config", HTTP_POST, handleConfig);
   server.on("/api/speak", HTTP_POST, handleSpeak);
   server.on("/screen", HTTP_GET, handleScreen);
+  server.on("/api/mic", HTTP_GET, [] {  // level meter for the sensitivity setting
+    float m = micMax; micMax = -96;
+    server.sendHeader("Cache-Control", "no-store");
+    server.send(200, "application/json", String("{\"l\":") + (int)lroundf(m) + ",\"t\":" + (int)lroundf(micThreshold()) + ",\"s\":" + asleep + "}");
+  });
   server.on("/wifi", HTTP_POST, handleWifiReset);
   server.begin();
 
@@ -1917,10 +1960,30 @@ void setup() {
 }
 
 Touch touch;
+bool wakeFromStandby = false;
 int pendingRead = -1;  // page to read aloud as soon as the speech output is free
 
 void pageShown(int p) {  // called whenever a new page appears
   if (cfg.autoRead && !isNight() && cfg.tts.length()) pendingRead = p;
+}
+
+// ---- standby ----
+uint8_t cyclesLeft = 1;           // runs through all pages until standby
+unsigned long sleptAt = 0;
+
+void breathe() {  // the rear LED breathes calmly while the display sleeps (about 12 breaths a minute)
+  static int last = -1;
+  float t = (millis() - sleptAt) % 5000 / 5000.0f, v = 0.5f - 0.5f * cosf(t * 2 * PI);
+  int b = (int)lroundf(v * v * 28);
+  if (b != last) { rgbLedWrite(LED_PIN, 0, b / 3, b); last = b; }
+}
+
+void goToSleep() {
+  stopSpeech();
+  pendingRead = -1;
+  asleep = true;
+  sleptAt = millis();
+  applyBrightness(true);
 }
 
 void setAutoRead(bool on) {
@@ -1942,6 +2005,13 @@ void loop() {
   if (down && !touch.down) {
     touch = {true, x, y, x, y, millis()};
     dragging = false; dragDir = 0;
+    cyclesLeft = cfg.cycles;  // someone is using the display: the standby countdown starts again
+    if (asleep) {             // the first touch only wakes the display
+      wakeFromStandby = true;
+      touch.down = false;
+      while (readTouch(x, y)) delay(20);
+      return;
+    }
     if (displayDark || (isNight() && (long)(millis() - wakeUntil) >= 0 && cfg.nightOff)) {  // first touch at night only wakes
       wakeUntil = millis() + 30000;
       applyBrightness(true);
@@ -1991,6 +2061,26 @@ void loop() {
   }
   if (touch.down) return;  // keep the finger in control
 
+  // ---- standby: wait for a noise, a touch or speech ----
+  if (asleep) {
+    if (wakeFromStandby || !cfg.sby || ttsState || (long)(micLoudAt - sleptAt) > 500) {
+      wakeFromStandby = false;
+      asleep = false;
+      rgbLedWrite(LED_PIN, 0, 0, 0);
+      cyclesLeft = cfg.cycles;
+      curPage = stepPage(-1, 1);  // start again with the first page
+      renderFrame(cur, curPage);
+      cur->pushSprite(0, 0);
+      applyBrightness(true);
+      pageShown(curPage);
+      shownAt = lastDraw = millis();
+    } else {
+      breathe();
+      delay(20);
+    }
+    return;
+  }
+
   static int lastTts = 0;  // after reading aloud the page gets its full display time again
   if (lastTts && !ttsState) shownAt = millis();
   lastTts = ttsState;
@@ -1998,6 +2088,10 @@ void loop() {
   // ---- automatic page change (paused while reading aloud) ----
   if (curPage < 0 || (!ttsState && millis() - shownAt >= cfg.secs[curPage] * 1000UL) || !pageOn(curPage)) {
     int nx = stepPage(curPage, 1);
+    if (cfg.sby && curPage >= 0 && nx == stepPage(-1, 1)) {  // one run through all pages is complete
+      if (cyclesLeft <= 1) { goToSleep(); return; }
+      cyclesLeft--;
+    }
     if (curPage < 0 || nx == curPage) { renderFrame(cur, nx); cur->pushSprite(0, 0); }
     else { renderFrame(nxt, nx); dragDir = 1; animate(0, -W); std::swap(cur, nxt); }
     curPage = nx;

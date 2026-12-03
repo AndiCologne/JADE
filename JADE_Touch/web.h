@@ -89,6 +89,10 @@ color:var(--ter);cursor:grab;touch-action:none;-webkit-user-select:none;user-sel
 @media (prefers-color-scheme:dark){#pages .row.lift{background:#2c2c2e}}
 #pages.drag .grip{cursor:grabbing}
 .hide{display:none}
+.meter{position:relative;flex:none;width:42%;height:6px;border-radius:3px;background:var(--fill);overflow:visible}
+.meter i{position:absolute;left:0;top:0;bottom:0;width:0;border-radius:3px;background:var(--green);transition:width .15s}
+.meter i.hot{background:var(--blue)}
+.meter b{position:absolute;top:-5px;width:2px;height:16px;margin-left:-1px;border-radius:1px;background:var(--label)}
 .btn:active{background:var(--fill2)}
 :focus-visible{outline:2px solid var(--blue);outline-offset:2px}
 #toast{position:fixed;left:50%;bottom:calc(28px + env(safe-area-inset-bottom));transform:translate(-50%,16px);opacity:0;
@@ -120,6 +124,19 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
   </div>
 </div>
 
+<h2>Standby</h2>
+<div class="group">
+  <label class="row"><span class="t">Standby<small id="sbyNow"></small></span><input type="checkbox" class="sw" id="sby"></label>
+  <label class="row"><span class="t">Durchläufe bis Standby</span><select class="f" id="cyc"></select></label>
+  <div class="row slider">
+    <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+    <input id="sens" type="range" min="0" max="10" step="1" aria-label="Mikrofon-Empfindlichkeit">
+    <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M3 8v6M21 8v6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+  </div>
+  <div class="row"><span class="t">Mikrofon<small id="micTxt"></small></span><span class="meter" aria-hidden="true"><i id="micBar"></i><b id="micThr"></b></span></div>
+</div>
+<p class="foot">Nach den eingestellten Durchläufen durch alle Seiten geht das Display aus, und die LED auf der Rückseite atmet ruhig. Ein Geräusch oder eine Berührung weckt es wieder, dann beginnt es mit der ersten Seite. Der Strich im Pegel zeigt die Weckschwelle: Was ihn überschreitet, weckt das Display. Empfindlichkeit ganz links schaltet das Mikrofon ab, dann weckt nur eine Berührung. Das Mikrofon wertet nur die Lautstärke aus, es wird nichts aufgenommen oder übertragen.</p>
+
 <h2>Vorlesen</h2>
 <div class="group">
   <label class="row"><span class="t">Seiten automatisch vorlesen<small>Jede neue Seite wird vorgelesen, außer im Nachtmodus</small></span><input type="checkbox" class="sw" id="auto"></label>
@@ -147,7 +164,7 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
     <svg width="22" height="22" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="5" fill="currentColor"/><g stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 1.5v2.5M12 20v2.5M1.5 12H4M20 12h2.5M4.6 4.6l1.8 1.8M17.6 17.6l1.8 1.8M4.6 19.4l1.8-1.8M17.6 6.4l1.8-1.8"/></g></svg>
   </div>
 </div>
-<p class="foot">In dieser Zeit leuchtet das Display mit der Nachthelligkeit oder bleibt aus. Eine Berührung macht es für 30 Sekunden hell. Die Live-Ansicht läuft weiter.</p>
+<p class="foot">In dieser Zeit leuchtet das Display mit der Nachthelligkeit oder bleibt aus. Eine Berührung macht es für 30 Sekunden hell. Mit Standby leuchtet das Display nach dem Wecken nachts mit der Nachthelligkeit, bei „Display ganz ausschalten“ normal hell. Die Live-Ansicht läuft weiter.</p>
 
 <h2>Abfahrten</h2>
 <div class="group" id="stops"></div>
@@ -199,7 +216,7 @@ let st,built=false,secTimer,toastTimer;
 
 function toast(t){const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.classList.remove('show'),1400)}
 function setVal(id,v){const e=$(id);if(document.activeElement!==e)e.value=v}
-function paintRange(){['#br','#nb','#vol'].forEach(k=>{const r=$(k);r.style.setProperty('--p',(r.value/r.max*100)+'%')})}
+function paintRange(){['#br','#nb','#vol','#sens'].forEach(k=>{const r=$(k);r.style.setProperty('--p',(r.value/r.max*100)+'%')})}
 const esc=t=>String(t).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'})[c]);
 for(let h=0;h<24;h++)['#nf','#ne'].forEach(k=>$(k).add(new Option(String(h).padStart(2,'0')+':00 Uhr',h)));
 function signal(r){return (r>-60?'Ausgezeichnet':r>-70?'Gut':r>-80?'Mittel':'Schwach')+' ('+r+' dBm)'}
@@ -295,6 +312,13 @@ function render(){
   const vs=$('#voice');if(!vs.options.length)(c.voices||[]).forEach(v=>vs.add(new Option(v.n,v.id)));
   setVal('#voice',c.voice);setVal('#tts',c.tts);if(document.activeElement!==$('#auto'))$('#auto').checked=c.auto;
   if(document.activeElement!==$('#vol')){$('#vol').value=c.vol;paintRange()}
+  if(document.activeElement!==$('#sby'))$('#sby').checked=c.sby;
+  const cy=$('#cyc');if(!cy.options.length)for(let i=1;i<=10;i++)cy.add(new Option(i+(i>1?' Durchläufe':' Durchlauf'),i));
+  setVal('#cyc',c.cyc);
+  if(document.activeElement!==$('#sens')){$('#sens').value=c.sens;paintRange()}
+  const run=st.pages.reduce((a,p)=>a+(p.on?p.t:0),0)*c.cyc;
+  $('#sbyNow').textContent=!c.sby?'Display bleibt immer an':st.sys.asleep?'Display schläft gerade':'Aus nach etwa '+(run<120?run+' Sekunden':Math.round(run/60)+' Minuten');
+  micThr=c.thr;sensTxt();
   $('#readNow').textContent=st.sys.speaking?'Vorlesen stoppen':'Aktuelle Seite vorlesen';
   setVal('#dt',c.dt);
   $('#wl').textContent=c.wl||'Keine Adresse';
@@ -390,6 +414,18 @@ async function save(o,msg){
 
 $('#br').oninput=paintRange;
 $('#vol').oninput=paintRange;
+$('#sby').onchange=()=>save({sby:$('#sby').checked?1:0},$('#sby').checked?'Standby ein':'Standby aus');
+$('#cyc').onchange=()=>save({cyc:$('#cyc').value},'Durchläufe gespeichert');
+$('#sens').oninput=()=>{paintRange();micThr=-16-5*$('#sens').value;sensTxt()};
+$('#sens').onchange=()=>save({sens:$('#sens').value},$('#sens').value>0?'Empfindlichkeit '+$('#sens').value+' von 10':'Mikrofon aus, nur Berührung weckt');
+// ---- microphone level meter: -80 dB .. -10 dB
+let micThr=-51,micLvl=-96;
+const micPos=d=>Math.max(0,Math.min(100,(d+80)/70*100));
+function sensTxt(){const on=$('#sens').value>0;$('#micThr').classList.toggle('hide',!on);$('#micThr').style.left=micPos(micThr)+'%';
+  $('#micTxt').textContent=on?'Pegel '+micLvl+' dB · Schwelle '+micThr+' dB':'Aus, nur Berührung weckt'}
+async function mic(){if(document.hidden||!st)return;try{const m=await (await fetch('/api/mic',{cache:'no-store'})).json();micLvl=m.l;
+  const b=$('#micBar');b.style.width=micPos(m.l)+'%';b.classList.toggle('hot',$('#sens').value>0&&m.l>micThr);sensTxt()}catch(e){}}
+setInterval(mic,400);
 $('#vol').onchange=()=>save({vol:$('#vol').value},'Lautstärke gespeichert');
 $('#auto').onchange=()=>save({auto:$('#auto').checked?1:0},$('#auto').checked?'Automatisches Vorlesen ein':'Automatisches Vorlesen aus');
 $('#voice').onchange=()=>save({voice:$('#voice').value},'Stimme gespeichert');
