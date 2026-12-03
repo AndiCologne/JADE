@@ -2,23 +2,9 @@
 
 JADE ist ein kleines Infodisplay auf Basis eines ESP8266 mit eingebautem 0,96-Zoll-OLED. Es zeigt im Wechsel Uhrzeit und Datum, deine DSL-Geschwindigkeit, Latenz und letzten Ausfall des Internetanschlusses, das Wetter, eine Regenwarnung, Sonnenauf- und -untergang, die nächsten Abfahrten von Bus und Bahn, die Müllabfuhr-Termine (Köln), die drei wichtigsten Nachrichten aus aller Welt sowie die Kurse von DAX und NASDAQ an. Eingestellt wird alles über eine Weboberfläche im Stil der iOS-Einstellungen, direkt vom iPhone oder Mac aus.
 
+> **Die große Schwester:** **[JADE Touch](https://github.com/AndiCologne/JADE-Touch)** zeigt dieselben Seiten auf einem Freenove ESP32-S3 Display mit 2,8-Zoll-Farbdisplay und Touchscreen. Dazu kommen Wischen zwischen den Seiten, Vorlesen mit natürlicher deutscher Stimme, Standby mit Wecken per Geräusch und Eilmeldungen mit Warnton. Hardware, Sketch und Installation sind verschieden, deshalb hat JADE Touch ein eigenes Repository.
+
 ![JADE in Aktion](docs/bilder/jade-animation.gif)
-
-## Zwei Varianten
-
-Dieses Repository enthält JADE für zwei verschiedene Boards. Sketch, Bibliotheken und Installation sind getrennt:
-
-| | **JADE** (dieser Ordner `JADE/`) | **JADE Touch** (Ordner [`JADE_Touch/`](JADE_Touch/)) |
-|---|---|---|
-| Board | ideaspark NodeMCU **ESP8266** mit 0,96" OLED | Freenove **ESP32-S3** Display FNK0104B |
-| Display | 128 × 64, einfarbig | 2,8", 320 × 240, Farbe, **Touchscreen** |
-| Audio | – | **Lautsprecher**: Seiten vorlesen, auch automatisch (deutsche Neural-Stimme über einen kleinen Sprachdienst im Heimnetz) |
-| Bedienung | Weboberfläche | Weboberfläche und Wischen am Display |
-| Anleitung | diese Seite | [JADE_Touch/README.md](JADE_Touch/README.md) |
-
-Die Seiten, Datenquellen und die Weboberfläche sind bei beiden gleich. Die folgende Anleitung beschreibt die ESP8266-Variante.
-
-<img src="docs/bilder/touch/touch-uebersicht.png" alt="JADE Touch auf dem ESP32-S3 mit Farbdisplay" width="600">
 
 ## Was JADE anzeigt
 
@@ -165,15 +151,12 @@ Abgerufen wird nur, wenn die zugehörige Seite eingeschaltet ist, und nur, währ
 
 ```
 JADE/
-├── JADE/            Variante für den ESP8266 mit OLED
+├── JADE/            Sketch für den ESP8266 mit OLED
 │   ├── JADE.ino     Firmware: Datenabruf, Display-Seiten, Animation, Webserver
 │   ├── web.h        Weboberfläche (HTML, CSS, JavaScript in einer Datei)
 │   ├── types.h      Datenstrukturen (Börsenkurse, Haltestellen)
 │   └── secrets.h    OTA-Passwort, nur lokal (nicht im Repository)
-├── JADE_Touch/      Variante für das Freenove ESP32-S3 Display mit Touch und Lautsprecher
-│   ├── README.md    eigene Anleitung
-│   └── sprachdienst/  Sprachdienst für das Vorlesen (Python, läuft z. B. auf einem Raspberry Pi)
-├── docs/bilder/     Bilder für diese Anleitung (touch/: JADE Touch)
+├── docs/bilder/     Bilder für diese Anleitung
 ├── LICENSE
 └── README.md
 ```
