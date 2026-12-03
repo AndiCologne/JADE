@@ -25,7 +25,12 @@ struct NetData {
   bool online = true; time_t since = 0;           // since: start of the current connection (or of the outage)
   time_t lastOut = 0; long lastOutSecs = -1;      // last outage seen by JADE itself, with duration (-1 unknown)
 };
-struct NewsData { bool has = false; unsigned long okMs = 0; String err; String title[3], time[3]; uint8_t n = 0; };
+struct NewsData { bool has = false; unsigned long okMs = 0; String err; String title[3], time[3], text[3]; uint8_t n = 0; };
+struct BreakData {  // tagesschau Eilmeldung
+  bool has = false; unsigned long okMs = 0; String err;
+  bool active = false, test = false; unsigned long since = 0;
+  String id, title, text, time;
+};
 
 // touch gesture state
 struct Touch { bool down = false; int x0 = 0, y0 = 0, x = 0, y = 0; unsigned long t0 = 0; };

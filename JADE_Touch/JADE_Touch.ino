@@ -91,17 +91,22 @@ const char *TZ_BERLIN = "CET-1CEST,M3.5.0,M10.5.0/3";
 const unsigned long DSL_EVERY = 10UL * 60000, WX_EVERY = 10UL * 60000, QUOTE_EVERY = 2UL * 60000, DEP_EVERY = 60000, WASTE_EVERY = 3UL * 3600000,
                     NET_EVERY = 30000, NEWS_EVERY = 15UL * 60000, RETRY = 60000;
 const char *NEWS_URL = "https://www.tagesschau.de/ausland/index~rss2.xml";  // world news, editorial order
+// Breaking news: the small "new stories" check of the tagesschau app (about 260 bytes). Its "breakingNews" list is empty
+// unless there is an Eilmeldung. The tagesschau API allows at most 60 requests an hour, private use only.
+const char *BREAK_URL = "https://www.tagesschau.de/api2u/newStoriesCount?state=";
+const char *HOME_URL = "https://www.tagesschau.de/api2u/homepage";  // only read when there is breaking news
+const unsigned long BREAK_EVERY = 2UL * 60000, BREAK_HOLD = 60000, BREAK_MAX = 3UL * 3600000;
 const int NEWS_N = 3;
 const int MAX_STOPS = 3;
 
 // New pages go at the end of the enum so saved keys stay valid; the display order is cfg.order.
-enum { P_DSL, P_NET, P_NOW, P_DAYS, P_RAIN, P_DEP, P_WASTE, P_NEWS1, P_NEWS2, P_NEWS3, P_DAX, P_NDQ, P_QR, P_CLOCK, P_SUN, P_COUNT };
+enum { P_DSL, P_NET, P_NOW, P_DAYS, P_RAIN, P_DEP, P_WASTE, P_NEWS1, P_NEWS2, P_NEWS3, P_DAX, P_NDQ, P_QR, P_CLOCK, P_SUN, P_BREAK, P_COUNT };
 const char *const PAGE_KEY[P_COUNT] = {"dsl", "net", "now", "days", "rain", "dep", "waste", "news1", "news2", "news3", "dax", "ndq", "qr",
-                                       "clock", "sun"};
+                                       "clock", "sun", "break"};
 const char *const PAGE_NAME[P_COUNT] = {"DSL-Leitung", "Internet", "Wetter aktuell", "3-Tage-Vorhersage", "Regen", "Abfahrten",
                                         "Müllabfuhr", "Nachricht 1", "Nachricht 2", "Nachricht 3", "DAX", "NASDAQ Composite", "QR-Code für Einstellungen",
-                                        "Uhrzeit und Datum", "Sonne"};
-const uint8_t DEFAULT_ORDER[P_COUNT] = {P_CLOCK, P_DSL, P_NET, P_NOW, P_DAYS, P_RAIN, P_SUN, P_DEP, P_WASTE,
+                                        "Uhrzeit und Datum", "Sonne", "Eilmeldung"};
+const uint8_t DEFAULT_ORDER[P_COUNT] = {P_BREAK, P_CLOCK, P_DSL, P_NET, P_NOW, P_DAYS, P_RAIN, P_SUN, P_DEP, P_WASTE,
                                         P_NEWS1, P_NEWS2, P_NEWS3, P_DAX, P_NDQ, P_QR};
 const int WASTE_N = 3;
 const char *const WASTE_TYPE[WASTE_N] = {"grey", "wertstoff", "blue"};  // AWB Köln bin types
@@ -148,6 +153,7 @@ struct Config {
   bool sby = true;                   // standby: display off after the pages were shown cfg.cycles times
   uint8_t sens = 7;                  // microphone wake-up sensitivity 0 (off, touch only) .. 10
   uint8_t cycles = 1;                // runs through all pages before standby, 1..10
+  bool alarm = true;                 // rising warning tone for breaking news (never at night)
 } cfg;
 
 void stopsFromJson(JsonArrayConst a) {
@@ -236,6 +242,7 @@ void loadConfig() {
   cfg.sby = d["sby"] | cfg.sby;
   cfg.sens = min(10, (int)(d["sens"] | (int)cfg.sens));
   cfg.cycles = constrain((int)(d["cycles"] | (int)cfg.cycles), 1, 10);
+  cfg.alarm = d["alarm"] | cfg.alarm;
 }
 
 void saveConfig() {
@@ -251,7 +258,7 @@ void saveConfig() {
   d["depTitle"] = cfg.depTitle;
   d["wStreet"] = cfg.wStreet; d["wNo"] = cfg.wNo; d["wAdd"] = cfg.wAdd; d["wLabel"] = cfg.wLabel;
   d["tts"] = cfg.tts; d["voice"] = cfg.voice; d["vol"] = cfg.vol; d["autoRead"] = cfg.autoRead;
-  d["sby"] = cfg.sby; d["sens"] = cfg.sens; d["cycles"] = cfg.cycles;
+  d["sby"] = cfg.sby; d["sens"] = cfg.sens; d["cycles"] = cfg.cycles; d["alarm"] = cfg.alarm;
   String s;
   serializeJson(d, s);
   prefs.begin("jade", false);
@@ -268,7 +275,10 @@ Departures deps[MAX_STOPS];
 WasteData waste;
 NetData net;
 NewsData news;
-volatile unsigned long nextNet = 0, nextNews = 0, nextDsl = 0, nextWx = 0, nextWaste = 0, nextQuote[2] = {0, 0}, nextDep[MAX_STOPS] = {0, 0, 0};
+BreakData brk;
+volatile bool brkAlert = false;  // a new breaking news item has arrived: show it, sound the tone
+int detailPage = -1;             // news page whose detail view (teaser text) is open
+volatile unsigned long nextBreak = 5000, nextNet = 0, nextNews = 0, nextDsl = 0, nextWx = 0, nextWaste = 0, nextQuote[2] = {0, 0}, nextDep[MAX_STOPS] = {0, 0, 0};
 
 bool clockValid() { return time(nullptr) > 1700000000; }
 String hhmm(time_t t) { char b[6]; strftime(b, sizeof b, "%H:%M", localtime(&t)); return b; }
@@ -370,8 +380,8 @@ bool fetchNews() {
   int code = h.GET();
   if (code != 200) { h.end(); return fail(news, "HTTP " + String(code)); }
   auto *st = h.getStreamPtr();
-  String title[NEWS_N], tm[NEWS_N], tag, buf;
-  int n = 0, capture = 0;  // 1 = title, 2 = pubDate
+  String title[NEWS_N], tm[NEWS_N], text[NEWS_N], tag, buf;
+  int n = 0, capture = 0;  // 1 = title, 2 = pubDate, 3 = description (teaser)
   bool inItem = false, inTag = false;
   unsigned long deadline = millis() + 15000;
   uint8_t b[256];
@@ -388,18 +398,116 @@ bool fetchNews() {
           else if (tag == "/item") { if (inItem && title[n].length()) n++; inItem = false; }
           else if (inItem && tag == "title") { capture = 1; buf = ""; }
           else if (inItem && tag == "pubDate") { capture = 2; buf = ""; }
+          else if (inItem && tag == "description") { capture = 3; buf = ""; }
+          else if (tag == "/description" && capture == 3) { text[n] = buf; capture = 0; }
           else if (tag == "/title" && capture == 1) { title[n] = buf; capture = 0; }
           else if (tag == "/pubDate" && capture == 2) { int k = buf.indexOf(':'); if (k >= 2) tm[n] = buf.substring(k - 2, k + 3); capture = 0; }
         } else if (tag.length() < 12) tag += ch;
       } else if (ch == '<') { inTag = true; tag = ""; }
-      else if (capture && buf.length() < 300) buf += ch;
+      else if (capture && buf.length() < (capture == 3 ? 900u : 300u)) buf += ch;
     }
   }
   h.end();
   if (n == 0) return fail(news, "Keine Meldungen");
   Lock l;
-  for (int k = 0; k < n; k++) { typographyToLatin1(title[k]); news.title[k] = title[k]; news.time[k] = tm[k]; }
+  for (int k = 0; k < n; k++) {
+    typographyToLatin1(title[k]); typographyToLatin1(text[k]);
+    int von = text[k].lastIndexOf(". Von ");  // the author ("Von M. Behrendt.") is left out
+    if (von > 0 && text[k].length() - von < 50) text[k] = text[k].substring(0, von + 1);
+    news.title[k] = title[k]; news.time[k] = tm[k]; news.text[k] = text[k];
+  }
   news.n = n; news.has = true; news.okMs = millis(); news.err = "";
+  return true;
+}
+
+String firstStr(JsonVariantConst o, std::initializer_list<const char *> keys) {
+  for (const char *k : keys) { const char *v = o[k].as<const char *>(); if (v && *v) return v; }
+  return "";
+}
+
+// The fields of the "breakingNews" entries are not documented. So the item marked breakingNews in the homepage feed
+// is preferred (documented fields); the entry itself is the fallback.
+bool fetchBreakingDetails(String &id, String &title, String &text, String &tm) {
+  WiFiClientSecure c;
+  c.setInsecure();
+  HTTPClient h;
+  h.useHTTP10(true);
+  h.setTimeout(15000);
+  h.setUserAgent("JADE/2 (+https://github.com/AndiCologne/JADE)");
+  if (!h.begin(c, HOME_URL)) return false;
+  if (h.GET() != 200) { h.end(); return false; }
+  JsonDocument filter;
+  JsonObject f = filter["news"].add<JsonObject>();
+  for (const char *k : {"sophoraId", "title", "firstSentence", "date", "breakingNews"}) f[k] = true;
+  JsonDocument d;
+  DeserializationError e = deserializeJson(d, h.getStream(), DeserializationOption::Filter(filter));
+  h.end();
+  if (e) return false;
+  for (JsonObjectConst o : d["news"].as<JsonArrayConst>()) {
+    if (!(o["breakingNews"] | false)) continue;
+    id = firstStr(o, {"sophoraId"}); title = firstStr(o, {"title"}); text = firstStr(o, {"firstSentence"});
+    String dt = firstStr(o, {"date"});
+    tm = dt.length() >= 16 ? dt.substring(11, 16) : "";
+    return title.length() > 0;
+  }
+  return false;
+}
+
+bool fetchBreaking() {
+  static String lastKey;  // the raw list, so the homepage is only read once per breaking news item
+  WiFiClientSecure c;
+  c.setInsecure();
+  HTTPClient h;
+  h.useHTTP10(true);
+  h.setTimeout(10000);
+  h.setUserAgent("JADE/2 (+https://github.com/AndiCologne/JADE)");
+  if (!h.begin(c, BREAK_URL)) return fail(brk, "Adresse ungültig");
+  int code = h.GET();
+  if (code != 200) { h.end(); return fail(brk, "HTTP " + String(code)); }
+  JsonDocument filter;
+  filter["breakingNews"] = true;
+  JsonDocument d;
+  DeserializationError e = deserializeJson(d, h.getStream(), DeserializationOption::Filter(filter));
+  h.end();
+  if (e) return fail(brk, "Antwort unlesbar");
+  JsonArrayConst list = d["breakingNews"].as<JsonArrayConst>();
+  if (list.isNull() || list.size() == 0) {
+    Lock l;
+    if (!brk.test) brk.active = false;
+    lastKey = "";
+    brk.has = true; brk.okMs = millis(); brk.err = "";
+    return true;
+  }
+  String key;
+  serializeJson(list, key);
+  if (key == lastKey) { Lock l; brk.has = true; brk.okMs = millis(); brk.err = ""; return true; }
+  JsonVariantConst first = list[0];
+  String id, title, text, tm;
+  if (first.is<const char *>()) id = first.as<const char *>();
+  else {
+    id = firstStr(first, {"sophoraId", "id", "externalId", "shareURL", "url"});
+    title = firstStr(first, {"title", "headline", "topline", "text"});
+    text = firstStr(first, {"firstSentence", "shorttext", "teaser", "description"});
+    String dt = firstStr(first, {"date", "timestamp", "time"});
+    if (dt.length() >= 16) tm = dt.substring(11, 16);
+  }
+  String hid, ht, hx, htm;
+  if (fetchBreakingDetails(hid, ht, hx, htm)) { title = ht; text = hx; tm = htm; if (hid.length()) id = hid; }
+  if (!title.length()) { title = "Eilmeldung"; text = "Mehr auf tagesschau.de"; }
+  if (!id.length()) id = title;
+  typographyToLatin1(title); typographyToLatin1(text);
+  lastKey = key;
+  Preferences pr;  // remember which item was announced, so a restart does not sound the tone again
+  pr.begin("jade", false);
+  bool isNew = pr.getString("brk", "") != id;
+  if (isNew) pr.putString("brk", id);
+  pr.end();
+  Lock l;
+  if (!brk.active || brk.id != id) brk.since = millis();
+  brk.id = id; brk.title = title; brk.text = text; brk.time = tm.length() ? tm : (clockValid() ? hhmm(time(nullptr)) : String(""));
+  brk.active = true; brk.test = false;
+  brk.has = true; brk.okMs = millis(); brk.err = "";
+  if (isNew) brkAlert = true;
   return true;
 }
 
@@ -836,8 +944,13 @@ String speechText(int p) {
     case P_NEWS1: case P_NEWS2: case P_NEWS3: {
       int k = p - P_NEWS1;
       if (!news.has || k >= news.n) return "Die Nachrichten werden noch geladen.";
-      return "Nachricht " + String(k + 1) + (news.time[k].length() ? ", von " + news.time[k] + " Uhr" : String("")) + ". " + news.title[k];
+      String t = "Nachricht " + String(k + 1) + (news.time[k].length() ? ", von " + news.time[k] + " Uhr" : String("")) + ". " + news.title[k];
+      if (p == detailPage && news.text[k].length()) t += ". " + news.text[k];
+      return t;
     }
+    case P_BREAK:
+      if (!brk.active) return "Zurzeit gibt es keine Eilmeldung.";
+      return "Eilmeldung" + (brk.time.length() ? " von " + brk.time + " Uhr" : String("")) + ". " + brk.title + ". " + brk.text;
     case P_DAX: case P_NDQ: {
       const Quote &q = quotes[p - P_DAX];
       if (!q.has) return String(q.spoken) + " wird noch geladen.";
@@ -862,11 +975,51 @@ unsigned long toastUntil = 0;
 bool redrawNow = false;
 void toast(const String &t) { toastText = t; toastUntil = millis() + 3000; redrawNow = true; }
 
+volatile bool ttsAlert = false;  // play the warning tone before the text
+
+// Rising two-tone warning (880 / 660 Hz, 0.3 s each), swelling from quiet to the set volume within 4 seconds; red LED flashes along.
+void playAlert() {
+  const int SR = EXAMPLE_SAMPLE_RATE, BLK = 512;
+  const float NOTE = 0.3f, TOTAL = 16 * NOTE;
+  int vol = max(40, (int)cfg.vol);  // a warning must be audible even with quiet speech
+  float peak = 25000.0f * vol * vol / 10000.0f;
+  int16_t out[BLK];
+  double ph = 0;
+  digitalWrite(AMP_EN, LOW);
+  size_t total = (size_t)(TOTAL * SR);
+  for (size_t i = 0; i < total && !ttsStop; i += BLK) {
+    float t0 = (float)i / SR, env = 0.08f + 0.92f * powf(min(1.0f, t0 / 4.0f), 1.6f);
+    bool high = (int)(t0 / NOTE) % 2 == 0;
+    for (int j = 0; j < BLK; j++) {
+      float t = (float)(i + j) / SR, in = fmodf(t, NOTE);
+      float f = (int)(t / NOTE) % 2 == 0 ? 880.0f : 660.0f;
+      float edge = min(1.0f, min(in, NOTE - in) / 0.012f);  // soft note edges, no clicks
+      ph += 2 * PI * f / SR;
+      if (ph > 2 * PI) ph -= 2 * PI;
+      float v = (sinf(ph) + 0.3f * sinf(2 * ph) + 0.12f * sinf(3 * ph)) / 1.42f;
+      out[j] = i + j < total ? (int16_t)(v * peak * env * edge) : 0;
+    }
+    rgbLedWrite(LED_PIN, (int)(env * (high ? 140 : 40)), 0, 0);
+    i2s.write((uint8_t *)out, sizeof out);
+  }
+  rgbLedWrite(LED_PIN, 0, 0, 0);
+  memset(out, 0, sizeof out);
+  for (int z = 0; z < 8; z++) i2s.write((uint8_t *)out, sizeof out);
+  digitalWrite(AMP_EN, HIGH);
+}
+
 void ttsRun(void *) {
   uint8_t *buf = nullptr;
   size_t len = 0;
   String err;
-  {
+  if (ttsAlert) {
+    ttsState = 2;
+    redrawNow = true;
+    playAlert();
+    ttsAlert = false;
+    if (ttsText.length() && !ttsStop) { ttsState = 1; redrawNow = true; delay(400); }
+  }
+  if (ttsText.length() && !ttsStop) {
     WiFiClient c;
     HTTPClient h;
     h.setTimeout(20000);
@@ -945,6 +1098,19 @@ void speak(const String &text) {
   if (!ttsUrl.startsWith("http")) ttsUrl = "http://" + ttsUrl;
   ttsStop = false;
   ttsState = 1;
+  redrawNow = true;
+  xTaskCreatePinnedToCore(ttsRun, "tts", 8192, nullptr, 3, nullptr, 1);
+}
+
+void alertAndSpeak(const String &text) {  // warning tone, then the text if there is one and a speech service
+  if (ttsState) return;
+  bool say = text.length() && cfg.tts.length() && WiFi.status() == WL_CONNECTED;
+  ttsText = say ? text : String(""); ttsUrl = cfg.tts; ttsVoice = cfg.voice;
+  while (ttsUrl.endsWith("/")) ttsUrl.remove(ttsUrl.length() - 1);
+  if (!ttsUrl.startsWith("http")) ttsUrl = "http://" + ttsUrl;
+  ttsStop = false;
+  ttsAlert = true;
+  ttsState = 2;
   redrawNow = true;
   xTaskCreatePinnedToCore(ttsRun, "tts", 8192, nullptr, 3, nullptr, 1);
 }
@@ -1347,6 +1513,49 @@ void pageNews(int k) {
   }
 }
 
+// headline (bold) and text (regular) in the largest font pair that fits between top and bottom
+void fitBlock(const String &head, const String &body, const lgfx::IFont *const *hf, const lgfx::IFont *const *bf, int nf, int top, int bottom,
+              uint32_t headCol) {
+  String hl[6], bl[12];
+  for (int f = 0; f < nf; f++) {
+    // u8g2 fonts report the full glyph box (accents, descenders): 80 % of it is a comfortable line pitch
+    G->setFont(hf[f]); int hh = G->fontHeight(), hlh = hh * 4 / 5 + 1;
+    G->setFont(bf[f]); int bh = G->fontHeight(), blh = bh * 4 / 5;
+    int nh = 0, nb = 0;
+    bool ok = wrap(head, 292, 4, hl, nh, hf[f]);
+    int used = nh * hlh, gap = body.length() ? 8 : 0;
+    int maxB = min(12, (bottom - top - used - gap) / blh);
+    if (body.length()) ok = ok && maxB > 0 && wrap(body, 292, max(1, maxB), bl, nb, bf[f]);
+    if (!ok && f < nf - 1) continue;
+    int total = used + (nb ? gap + nb * blh : 0);
+    int y = top + max(0, (bottom - top - total) / 3);  // a little above the middle
+    for (int i = 0; i < nh; i++) txt(hl[i], 14, y + hlh * 3 / 4 + i * hlh, hf[f], headCol);
+    y += used + gap;
+    for (int i = 0; i < nb; i++) txt(bl[i], 14, y + blh * 3 / 4 + i * blh, bf[f], C_SEC);
+    return;
+  }
+}
+
+void pageNewsDetail(int k) {  // after a tap on a headline: headline and teaser of the article
+  txt("Welt", 14, 28, &fB17, C_LBL);
+  txtR(String(k + 1) + "/" + NEWS_N + (news.time[k].length() ? "   " + news.time[k] : String("")), 306, 28, &fR17, C_SEC);
+  static const lgfx::IFont *const HF[] = {&fB20, &fB17, &fB14, &fB14, &fB11};
+  static const lgfx::IFont *const BF[] = {&fR17, &fR17, &fR17, &fR14, &fR11};
+  String body = news.text[k].length() ? news.text[k] : String("Zu dieser Meldung gibt es keinen weiteren Text.");
+  fitBlock(news.title[k], body, HF, BF, 5, 40, 198, C_LBL);
+}
+
+void pageBreaking() {
+  int w = tw("EILMELDUNG", &fB14) + 20;
+  G->fillSmoothRoundRect(14, 10, w, 26, 7, C_RED);
+  txt("EILMELDUNG", 24, 29, &fB14, C_LBL);
+  txtR(brk.time, 306, 29, &fR17, C_SEC);
+  if (!brk.active) { txtC("Keine Eilmeldung", 160, 120, &fB20, C_SEC); return; }
+  static const lgfx::IFont *const HF[] = {&fB25, &fB20, &fB17, &fB14, &fB11};
+  static const lgfx::IFont *const BF[] = {&fR17, &fR17, &fR14, &fR14, &fR11};
+  fitBlock(brk.title, brk.text, HF, BF, 5, 46, 198, C_LBL);
+}
+
 void pageClock() {
   if (!clockValid()) {
     txtC("Uhrzeit", 160, 112, &fB20, C_LBL);
@@ -1462,7 +1671,10 @@ void drawPage(int i) {
     case P_RAIN: pageRain(); break;
     case P_NET: pageNet(); break;
     case P_DEP: pageDep(); break;
-    case P_NEWS1: case P_NEWS2: case P_NEWS3: pageNews(i - P_NEWS1); break;
+    case P_NEWS1: case P_NEWS2: case P_NEWS3:
+      if (i == detailPage && i - P_NEWS1 < news.n) pageNewsDetail(i - P_NEWS1); else pageNews(i - P_NEWS1);
+      break;
+    case P_BREAK: pageBreaking(); break;
     case P_QR: pageQr(); break;
     case P_CLOCK: pageClock(); break;
     case P_SUN: pageSun(); break;
@@ -1610,6 +1822,12 @@ void pageSummary(int i, String &value, String &status, bool &error) {
     return;
   }
   else if (i >= P_NEWS1 && i <= P_NEWS3) { has = news.has && i - P_NEWS1 < news.n; okMs = news.okMs; err = news.err; }
+  else if (i == P_BREAK) {
+    error = brk.err.length() > 0;
+    status = error ? "Fehler: " + brk.err : brk.has ? ago(brk.okMs) : String("Wird geprüft …");
+    value = brk.active ? (brk.time.length() ? brk.time + "  " : String("")) + brk.title : String("Keine Eilmeldung, Seite erscheint nur bei Bedarf");
+    return;
+  }
   else if (i == P_NOW || i == P_DAYS || i == P_RAIN) { has = wx.has; okMs = wx.okMs; err = wx.err; }
   else if (i == P_DEP) {
     if (cfg.nStops == 0) { status = "Keine Haltestelle eingerichtet"; error = false; value = ""; return; }
@@ -1698,6 +1916,7 @@ void sendState() {
     c["nt"] = cfg.night; c["nf"] = cfg.nightFrom; c["ne"] = cfg.nightTo; c["nb"] = cfg.nightBr; c["noff"] = cfg.nightOff;
     c["tts"] = cfg.tts; c["voice"] = cfg.voice; c["vol"] = cfg.vol; c["auto"] = cfg.autoRead;
     c["sby"] = cfg.sby; c["sens"] = cfg.sens; c["cyc"] = cfg.cycles; c["thr"] = (int)lroundf(micThreshold());
+    c["alarm"] = cfg.alarm;
     JsonArray vs = c["voices"].to<JsonArray>();
     for (int k = 0; k < VOICE_N; k++) { JsonObject v = vs.add<JsonObject>(); v["id"] = VOICE_ID[k]; v["n"] = VOICE_NAME[k]; }
   }
@@ -1760,6 +1979,7 @@ void handleConfig() {
     if (server.hasArg("sby")) cfg.sby = server.arg("sby") == "1";
     if (server.hasArg("sens")) cfg.sens = constrain(server.arg("sens").toInt(), 0, 10);
     if (server.hasArg("cyc")) cfg.cycles = constrain(server.arg("cyc").toInt(), 1, 10);
+    if (server.hasArg("alarm")) cfg.alarm = server.arg("alarm") == "1";
     saveConfig();
     wxChanged = cfg.lat != oldLat || cfg.lon != oldLon;
     routerChanged = cfg.router != oldRouter;
@@ -1777,11 +1997,17 @@ void handleConfig() {
   sendState();
 }
 
-void handleScreen() {  // PNG of the page currently shown, or of page ?p=<key>
+void handleScreen() {  // PNG of the page currently shown, or of page ?p=<key> (&more=1: news detail view)
   size_t len = 0;
   LGFX_Sprite *src = cur;
   int p = server.hasArg("p") ? pageByKey(server.arg("p")) : -1;
-  if (p >= 0) { renderFrame(nxt, p); src = nxt; }
+  if (p >= 0) {
+    int keep = detailPage;
+    if (server.hasArg("more")) detailPage = p;
+    renderFrame(nxt, p);
+    detailPage = keep;
+    src = nxt;
+  }
   void *png = src->createPng(&len, 0, 0, W, H);
   if (!png) { server.send(500, "text/plain", "no memory"); return; }
   server.sendHeader("Cache-Control", "no-store");
@@ -1852,11 +2078,13 @@ bool pageOn(int p) {
   if (p == P_DEP) return cfg.nStops > 0;
   if (p == P_WASTE) return cfg.wStreet.length() > 0;
   if (p >= P_NEWS1 && p <= P_NEWS3) return !news.has || p - P_NEWS1 < news.n;
+  if (p == P_BREAK) return brk.active && millis() - brk.since < BREAK_MAX;  // only while there is breaking news
   return true;
 }
 
 void fetchOne() {
   if (WiFi.status() != WL_CONNECTED) return;
+  if (cfg.pages[P_BREAK] && due(nextBreak)) { nextBreak = millis() + (fetchBreaking() ? BREAK_EVERY : 2 * RETRY); return; }
   if (cfg.pages[P_NET] && due(nextNet)) { nextNet = millis() + (fetchNet() ? NET_EVERY : RETRY); return; }
   bool wantNews = cfg.pages[P_NEWS1] || cfg.pages[P_NEWS2] || cfg.pages[P_NEWS3];
   if (wantNews && due(nextNews)) { nextNews = millis() + (fetchNews() ? NEWS_EVERY : 5 * RETRY); return; }
@@ -1944,6 +2172,18 @@ void setup() {
   server.on("/api/config", HTTP_POST, handleConfig);
   server.on("/api/speak", HTTP_POST, handleSpeak);
   server.on("/screen", HTTP_GET, handleScreen);
+  server.on("/api/breaking", HTTP_POST, [] {  // test: show a sample breaking news item with the warning tone
+    if (!cfg.pages[P_BREAK]) { server.send(409, "text/plain", "page off"); return; }
+    {
+      Lock l;
+      brk.id = "test"; brk.time = clockValid() ? hhmm(time(nullptr)) : String("");
+      brk.title = "Probe: So sieht eine Eilmeldung auf JADE Touch aus";
+      brk.text = "Echte Eilmeldungen kommen von tagesschau.de. Diese Testmeldung verschwindet nach drei Minuten.";
+      brk.active = true; brk.test = true; brk.since = millis();
+    }
+    brkAlert = true;
+    server.send(200, "text/plain", "ok");
+  });
   server.on("/api/mic", HTTP_GET, [] {  // level meter for the sensitivity setting
     float m = micMax; micMax = -96;
     server.sendHeader("Cache-Control", "no-store");
@@ -1963,7 +2203,21 @@ Touch touch;
 bool wakeFromStandby = false;
 int pendingRead = -1;  // page to read aloud as soon as the speech output is free
 
+unsigned long brkHoldUntil = 0;  // a new breaking news item stays at least BREAK_HOLD
+bool alertPending = false;
+
+unsigned long pageMs(int p) {  // how long a page stays
+  if (p == detailPage && p >= P_NEWS1 && p <= P_NEWS3) {  // average reading speed, about 180 words a minute
+    String t = news.title[p - P_NEWS1] + " " + news.text[p - P_NEWS1];
+    int words = 1;
+    for (unsigned i = 0; i < t.length(); i++) if (t[i] == ' ') words++;
+    return constrain(words * 60000UL / 180 + 2000, 6000UL, 45000UL);
+  }
+  return cfg.secs[p] * 1000UL;
+}
+
 void pageShown(int p) {  // called whenever a new page appears
+  if (p != detailPage) detailPage = -1;
   if (cfg.autoRead && !isNight() && cfg.tts.length()) pendingRead = p;
 }
 
@@ -2057,9 +2311,44 @@ void loop() {
       } else speak(speechText(curPage));
       shownAt = millis();
       redrawNow = true;
+    } else if (abs(dx) < 15 && abs(dy) < 15 && curPage >= P_NEWS1 && curPage <= P_NEWS3 && curPage - P_NEWS1 < news.n) {
+      // tap on a headline: more about it (tap again: back to the headline)
+      stopSpeech();
+      detailPage = detailPage == curPage ? -1 : curPage;
+      pendingRead = detailPage >= 0 && cfg.autoRead && cfg.tts.length() ? curPage : -1;
+      renderFrame(cur, curPage);
+      cur->pushSprite(0, 0);
+      shownAt = lastDraw = millis();
     }
   }
   if (touch.down) return;  // keep the finger in control
+
+  // ---- breaking news: interrupt everything, wake up, warning tone ----
+  if (brk.test && millis() - brk.since > 180000) { Lock l; brk.test = false; brk.active = false; }
+  if (brkAlert) {
+    brkAlert = false;
+    if (pageOn(P_BREAK)) {
+      stopSpeech();
+      pendingRead = -1;
+      detailPage = -1;
+      if (asleep) { asleep = false; rgbLedWrite(LED_PIN, 0, 0, 0); }
+      cyclesLeft = cfg.cycles;
+      wakeUntil = millis() + BREAK_HOLD;  // full brightness at night, too
+      curPage = P_BREAK;
+      renderFrame(cur, curPage);
+      cur->pushSprite(0, 0);
+      applyBrightness(true);
+      brkHoldUntil = millis() + BREAK_HOLD;
+      shownAt = lastDraw = millis();
+      alertPending = true;
+    }
+  }
+  if (alertPending && !ttsState) {
+    alertPending = false;
+    bool readIt = cfg.autoRead && cfg.tts.length() && !isNight();
+    if (cfg.alarm && !isNight()) alertAndSpeak(readIt ? speechText(P_BREAK) : String(""));  // quiet at night
+    else if (readIt) speak(speechText(P_BREAK));
+  }
 
   // ---- standby: wait for a noise, a touch or speech ----
   if (asleep) {
@@ -2086,7 +2375,8 @@ void loop() {
   lastTts = ttsState;
 
   // ---- automatic page change (paused while reading aloud) ----
-  if (curPage < 0 || (!ttsState && millis() - shownAt >= cfg.secs[curPage] * 1000UL) || !pageOn(curPage)) {
+  bool hold = curPage == P_BREAK && (long)(millis() - brkHoldUntil) < 0;
+  if (curPage < 0 || (!ttsState && !hold && millis() - shownAt >= pageMs(curPage)) || !pageOn(curPage)) {
     int nx = stepPage(curPage, 1);
     if (cfg.sby && curPage >= 0 && nx == stepPage(-1, 1)) {  // one run through all pages is complete
       if (cyclesLeft <= 1) { goToSleep(); return; }

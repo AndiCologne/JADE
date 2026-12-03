@@ -113,7 +113,7 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
 
 <h2>Seiten</h2>
 <div class="group" id="pages"></div>
-<p class="foot">Das Display zeigt die eingeschalteten Seiten in dieser Reihenfolge. Wischen auf dem Display blättert vor und zurück. Daneben wählst du, wie lange die Seite stehen bleibt (2 bis 10 Sekunden). Zum Umsortieren eine Seite am Griff ≡ ziehen.</p>
+<p class="foot">Das Display zeigt die eingeschalteten Seiten in dieser Reihenfolge. Wischen auf dem Display blättert vor und zurück. Daneben wählst du, wie lange die Seite stehen bleibt (2 bis 10 Sekunden). Tippen auf eine Nachricht zeigt mehr dazu; diese Seite bleibt so lange stehen, wie man im Schnitt zum Lesen braucht. Zum Umsortieren eine Seite am Griff ≡ ziehen.</p>
 
 <h2>Helligkeit</h2>
 <div class="group">
@@ -151,6 +151,13 @@ box-shadow:0 8px 24px rgba(0,0,0,.14);transition:opacity .25s,transform .35s cub
   <button class="row link" id="readNow">Aktuelle Seite vorlesen</button>
 </div>
 <p class="foot">Die Taste „Vorlesen“ unten rechts auf dem Display liest die gezeigte Seite vor. Während die Stimme spricht, heißt sie „Stumm“ und beendet die Ansage (und das automatische Vorlesen). Lange drücken schaltet das automatische Vorlesen ein oder aus. Die Sprache erzeugt der JADE-Sprachdienst im Heimnetz mit einer Microsoft-Neural-Stimme.</p>
+
+<h2>Eilmeldungen</h2>
+<div class="group">
+  <label class="row"><span class="t">Warnton<small>Anschwellender Doppelton, nachts still</small></span><input type="checkbox" class="sw" id="alarm"></label>
+  <button class="row link" id="brkTest">Eilmeldung testen</button>
+</div>
+<p class="foot">Die Seite „Eilmeldung“ erscheint nur, wenn die tagesschau eine Eilmeldung herausgibt (geprüft alle 2 Minuten). Dann unterbricht JADE Touch die Anzeige, weckt das Display aus dem Standby, spielt den Warnton und zeigt die Meldung mindestens eine Minute lang. Danach bleibt sie in der Seitenfolge, bis die tagesschau sie zurücknimmt. Ist „Seiten automatisch vorlesen“ an, wird sie nach dem Ton vorgelesen. Der Test zeigt eine Probemeldung für drei Minuten.</p>
 
 <h2>Nachtmodus</h2>
 <div class="group">
@@ -313,6 +320,7 @@ function render(){
   setVal('#voice',c.voice);setVal('#tts',c.tts);if(document.activeElement!==$('#auto'))$('#auto').checked=c.auto;
   if(document.activeElement!==$('#vol')){$('#vol').value=c.vol;paintRange()}
   if(document.activeElement!==$('#sby'))$('#sby').checked=c.sby;
+  if(document.activeElement!==$('#alarm'))$('#alarm').checked=c.alarm;
   const cy=$('#cyc');if(!cy.options.length)for(let i=1;i<=10;i++)cy.add(new Option(i+(i>1?' Durchläufe':' Durchlauf'),i));
   setVal('#cyc',c.cyc);
   if(document.activeElement!==$('#sens')){$('#sens').value=c.sens;paintRange()}
@@ -414,6 +422,8 @@ async function save(o,msg){
 
 $('#br').oninput=paintRange;
 $('#vol').oninput=paintRange;
+$('#alarm').onchange=()=>save({alarm:$('#alarm').checked?1:0},$('#alarm').checked?'Warnton ein':'Warnton aus');
+$('#brkTest').onclick=async()=>{try{const r=await fetch('/api/breaking',{method:'POST'});toast(r.status==409?'Seite „Eilmeldung“ ist ausgeschaltet':r.ok?'Probe-Eilmeldung gesendet':'Fehler');setTimeout(load,800)}catch(e){toast('Display nicht erreichbar')}};
 $('#sby').onchange=()=>save({sby:$('#sby').checked?1:0},$('#sby').checked?'Standby ein':'Standby aus');
 $('#cyc').onchange=()=>save({cyc:$('#cyc').value},'Durchläufe gespeichert');
 $('#sens').oninput=()=>{paintRange();micThr=-16-5*$('#sens').value;sensTxt()};
